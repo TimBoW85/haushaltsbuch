@@ -10,7 +10,7 @@ const mName = m => MON[+m.slice(5) - 1] + ' ' + m.slice(0, 4), tag = d => d.slic
 const vz = k => L.istEin(k) || k === 'n' ? 1 : -1; // Ausgaben werden als positive Beträge gezeigt
 const S = { v: 'monat', m: heute().slice(0, 7), auf: {}, f: { q: '', k: '', m: '' }, n: 100 };
 const jahr = () => +S.m.slice(0, 4);
-let db = null, dl = { save: async x => Tor.sichere(x.filename, x.data) }, bereit = false, fehler = '', D = { pakete: null, manuell: {}, aenderungen: {}, regeln: {}, budgets: {} }, B = [], SUM = {}, imp = null;
+let db = null, dl = { save: async x => Tor.sichere(x.filename, x.data) }, bereit = false, fehler = '', KONTO = null, D = { pakete: null, manuell: {}, aenderungen: {}, regeln: {}, budgets: {} }, B = [], SUM = {}, imp = null;
 
 /* ---------- Daten zusammenführen ---------- */
 function rechne() {
@@ -69,6 +69,41 @@ function katzeile(m, k) {
     + `<span class="zusatz">${sn === null ? '' : 'Ø ' + eur(sn)}</span></button>${o ? posten(m, k) : ''}</div>`;
 }
 
+/* ---------- Kontostand und Aussicht ---------- */
+// Fortgeschrieben wird ab dem eingetragenen Stand mit den Buchungen des Girokontos, die danach kamen
+const giro = () => B.filter(x => x.bank.q === 'g').map(x => x.bank);
+function kontostand() {
+  if (!KONTO) return null; let b = KONTO.b, d = KONTO.d, tag = 0, n = 0;
+  for (const r of giro()) { if (r.d > KONTO.d) { b += r.b; if (r.d > d) d = r.d; } else if (r.d === KONTO.d) { tag += r.b; n++; } }
+  if (KONTO.tag !== null && KONTO.tag !== undefined) b += tag - KONTO.tag; // am selben Tag später gebucht
+  return { b: L.rund(b), d };
+}
+// Fehlt die Hausrate noch, wird die letzte bekannte abgezogen
+function fehlendeRate(m) {
+  if (!L.hatRate()) return 0; const l = {};
+  for (const x of B) if (L.istRate(x.r.h)) l[x.mo] = (l[x.mo] || 0) - x.r.b;
+  if (l[m]) return 0; const v = Object.keys(l).filter(x => x < m).sort().pop(); return v ? L.rund(l[v]) : 0;
+}
+function lage(m, saldo) {
+  const jetzt = m === heute().slice(0, 7), rate = SUM[m].e1 && m <= heute().slice(0, 7) ? fehlendeRate(m) : 0, k = jetzt ? kontostand() : null, z = [];
+  if (rate) z.push(`<div><span>${saldo - rate >= 0 ? 'Voraussichtlich übrig' : 'Voraussichtlich Fehlbetrag'}<small>nach der Hausrate von ${eur(rate)}, ohne weitere Einkäufe</small></span><b class="zahl ${saldo - rate >= 0 ? 'plus' : 'minus'}">${eur(saldo - rate)}</b></div>`);
+  if (k) z.push(`<div><span>Girokonto<small>gebucht bis ${tag(k.d)}${k.d.slice(0, 4)} · <button class="text" data-a="konto">Anpassen</button></small></span><b class="zahl ${k.b < 0 ? 'minus' : ''}">${eur(k.b)}</b></div>`);
+  else if (jetzt) z.push('<div><span>Girokonto<small>Einmal eintragen, danach schreibt ihn jeder Export fort.</small></span><button data-a="konto">Kontostand eintragen</button></div>');
+  return z.length ? `<div class="lage">${z.join('')}</div>` : '';
+}
+function kontodialog() {
+  const k = kontostand(); dx = {};
+  dlg.innerHTML = `<h2 style="margin:0 0 6px;border:0">Kontostand Girokonto</h2><p>Trag den <strong>gebuchten</strong> Stand aus der Sparkassen-App ein, ohne vorgemerkte Umsätze. Am genauesten ist er direkt nach dem Einlesen eines Exports.</p><div class="felder"><label>Das Konto ist<select id="ko-v"><option value="1">im Plus</option><option value="-1"${k && k.b < 0 ? ' selected' : ''}>im Minus</option></select></label><label>Betrag in Euro<input id="ko-b" inputmode="decimal" placeholder="1.250,00" value="${k ? nf2.format(Math.abs(k.b)) : ''}"></label><label>Stand vom<input type="date" id="ko-d" max="${heute()}" value="${heute()}"></label></div><p id="ko-f" class="minus" role="alert"></p><div class="reihe" style="margin-top:14px"><button class="voll" data-a="kosave">Speichern</button><button data-a="dzu">Abbrechen</button></div>`;
+  dlg.showModal();
+}
+function kontospeichern() {
+  const t = $('ko-b').value.trim(), b = Math.abs(L.zahl(t.replace(/[−\s€-]/g, '').replace(/^(\d+)\.(\d\d?)$/, '$1,$2'))), d = $('ko-d').value;
+  if (!t || isNaN(b)) return $('ko-f').textContent = 'Bitte einen Betrag eintragen, zum Beispiel 590,57.';
+  if (!d || d < AB || d > heute()) return $('ko-f').textContent = 'Bitte ein Datum bis heute wählen.';
+  const l = giro().filter(r => r.d === d); KONTO = { b: L.rund(b * +$('ko-v').value), d, tag: l.length ? L.rund(l.reduce((a, r) => a + r.b, 0)) : null, am: new Date().toISOString() };
+  const k = KONTO; dlg.close(); zeig(true); sichere(() => db.doc('einstellungen/konto').set(k), 'Kontostand gespeichert');
+}
+
 /* ---------- Ansichten ---------- */
 const A = {
   monat() {
@@ -78,6 +113,7 @@ const A = {
     if (!SUM[m]) return h + `<p style="margin-top:20px">Für ${mName(m)} gibt es noch keine Buchungen.</p><p><button class="voll" data-a="geh" data-v="eintragen">Export einlesen oder Ausgabe eintragen</button></p>`;
     const fehlt = [];
     if (!SUM[m].e1) fehlt.push('das Gehalt'); if (!B.some(x => x.mo === m && L.istRate(x.r.h)) && L.hatRate()) fehlt.push('die Hausrate');
+    h += lage(m, e - a);
     if (Tor.sicherungAlt() && B.length) h += '<div class="hinweis"><span>Auf diesem Gerät gibt es keine aktuelle Sicherung.</span><button class="text" data-a="geh" data-v="sicherheit">Jetzt sichern</button></div>';
     h += `<p class="leise">Erstattungen für Arztkosten sind bei den Ausgaben abgezogen, Umbuchungen zählen nicht mit.${fehlt.length ? ` In diesem Monat ${fehlt.length > 1 ? 'fehlen' : 'fehlt'} noch ${fehlt.join(' und ')}.` : ''}</p>`;
     if (ung.length) h += `<div class="hinweis"><span>${ung.length} ${ung.length === 1 ? 'Buchung ist' : 'Buchungen sind'} noch ungeklärt, zusammen ${eur(w(m, 's2'))}.</span><button class="text" data-a="alle" data-k="s2" data-m="${m}">Jetzt zuordnen</button></div>`;
@@ -202,6 +238,7 @@ dlg.addEventListener('input', e => { const t = e.target.dataset; if (t.tk !== un
 dlg.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a, x = finde(dx.i);
   if (a === 'dzu') return dlg.close();
+  if (a === 'kosave') return kontospeichern();
   if (a === 'teilen') { dx.teile = dx.teile ? null : [[x.k, x.r.b], ['s2', 0]]; return teile(); }
   if (a === 'tneu') { const r = L.rund(Math.abs(x.r.b) - dx.teile.reduce((s, t) => s + Math.abs(t[1]), 0)); dx.teile.push(['s2', Math.max(0, r) * Math.sign(x.r.b)]); return teile(); }
   if (a === 'tweg') { dx.teile.splice(+b.dataset.n, 1); if (dx.teile.length < 2) dx.teile = null; return teile(); }
@@ -233,6 +270,7 @@ document.addEventListener('click', async e => {
     case 'leer': S.f = { q: '', k: '', m: '' }; zeig(true); break;
     case 'mehr': S.n += 100; zeig(true); break;
     case 'dlg': dialog(d.i); break;
+    case 'konto': kontodialog(); break;
     case 'regelweg': delete D.regeln[d.i]; rechne(); zeig(true); sichere(() => db.doc('regeln/' + d.i).delete(), 'Regel entfernt'); break;
     case 'impweg': if (b.dataset.sicher) sichere(() => db.doc('pakete/' + d.i).delete(), 'Export entfernt'); else { b.dataset.sicher = 1; b.textContent = 'Wirklich entfernen?'; } break;
     case 'beispiel': lade([beispielExport()]); break;
@@ -369,7 +407,7 @@ window.Haushaltsbuch = { start(speicher) {
   const uhr = setTimeout(() => { if (!bereit) main.innerHTML = '<p>Die Datenbank ist noch nicht erreichbar. Sobald die Verbindung steht, erscheinen die Buchungen von selbst.</p>'; }, 12000);
   for (const c of ['einstellungen', 'aenderungen', 'regeln', 'budgets', 'manuell', 'pakete']) db.abonniere(c, s => {
     const o = {}; for (const x of s.docs) o[x.id] = x.data();
-    if (c === 'einstellungen') L.einstellen(o.haushalt); else D[c] = o;
+    if (c === 'einstellungen') { L.einstellen(o.haushalt); KONTO = o.konto || null; } else D[c] = o;
     if (!D.pakete) return; clearTimeout(uhr); bereit = true; rechne();
     if (erst) { erst = false; if (!SUM[S.m]) S.m = Object.keys(SUM).filter(m => m <= S.m).sort().pop() || S.m; }
     if (dlg.open) wartet = true; else zeig();
