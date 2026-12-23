@@ -15,13 +15,14 @@ let db = null, dl = { save: async x => Tor.sichere(x.filename, x.data) }, bereit
 /* ---------- Daten zusammenführen ---------- */
 function rechne() {
   B = []; SUM = {};
-  const auf = r => {
-    const o = D.aenderungen[r.i] || {}, rg = D.regeln[rid(L.merkmal(r))];
+  const auf = bank => {
+    // Der Name aus dem PayPal-Bericht ersetzt nur die Anzeige; verglichen wird weiter mit dem Original der Bank
+    const o = D.aenderungen[bank.i] || {}, r = o.h ? { ...bank, h: o.h } : bank, rg = D.regeln[rid(L.merkmal(r))];
     const k = o.k || (rg && rg.von === r.k ? rg.k : r.k);
     let p = o.p || (k === r.k && r.p) || [[k, r.b]];
     if (r.bar) p = [...p, ['a6', -r.b]];
     const mo = o.m || L.monat(r, k);
-    B.push({ r, i: r.i, k, p, mo, n: o.n || '', geaendert: !!D.aenderungen[r.i] });
+    B.push({ r, bank, i: r.i, k, p, mo, n: o.n || '', geaendert: !!D.aenderungen[r.i] });
     const s = SUM[mo] ||= {};
     for (const [kk, b] of p) s[kk] = (s[kk] || 0) + b;
   };
@@ -113,7 +114,7 @@ const A = {
   },
   eintragen() {
     const j = jahr(), bud = budget(j), pk = Object.entries(D.pakete || {}).filter(([, d]) => d.art === 'import').sort((a, b) => a[1].am < b[1].am ? 1 : -1), rg = Object.entries(D.regeln), l = B.find(x => x.r.q === 'g'), lk = B.find(x => x.r.q === 'k');
-    let h = `<h2 style="margin-top:0">Export der Sparkasse einlesen</h2><p><strong>Die Datei wird nur auf diesem Gerät gelesen und nirgends hochgeladen.</strong> Gespeichert werden die Buchungen daraus, verschlüsselt.</p><p>Im Online-Banking bei den Umsätzen „CSV-CAMT“ exportieren, für Girokonto und Kreditkarte getrennt. Doppelte Buchungen erkennt das Haushaltsbuch, der Zeitraum darf sich also überschneiden.</p>
+    let h = `<h2 style="margin-top:0">Export der Sparkasse einlesen</h2><p><strong>Die Datei wird nur auf diesem Gerät gelesen und nirgends hochgeladen.</strong> Gespeichert werden die Buchungen daraus, verschlüsselt.</p><p>Im Online-Banking bei den Umsätzen „CSV-CAMT“ exportieren, für Girokonto und Kreditkarte getrennt. Doppelte Buchungen erkennt das Haushaltsbuch, der Zeitraum darf sich also überschneiden.</p><p><strong>PayPal-Bericht:</strong> Du kannst ihn hier mit auswählen. Er ergänzt nur Namen und Kategorien bei ungeklärten PayPal-Abbuchungen und legt keine Buchungen an.</p>
     <p class="leise">Letzte Buchung Girokonto: ${l ? tag(l.r.d) + l.r.d.slice(0, 4) : '–'} · Kreditkarte: ${lk ? tag(lk.r.d) + lk.r.d.slice(0, 4) : '–'}</p>
     <div class="drop" id="drop"><label for="datei" style="margin-bottom:8px;color:var(--ink)">CSV-Dateien hierher ziehen oder auswählen</label><input type="file" id="datei" accept=".csv,.CSV,text/csv" multiple>${Tor.demo ? '<p style="margin:12px 0 0"><button data-a="beispiel">Beispiel-Export einlesen</button></p>' : ''}</div><div id="vorschau">${vorschau()}</div>`;
     h += `<h2>Ausgabe oder Einnahme von Hand</h2><p>Für alles, was auf keinem Konto auftaucht. Kartenzahlungen kommen mit dem nächsten Export.</p><form id="hand"><div class="felder"><label>Datum<input type="date" id="hd" required></label><label>Betrag in Euro<input id="hb" inputmode="decimal" placeholder="12,50" required></label><label>Wofür<input id="hh" maxlength="60" placeholder="Wochenmarkt" required></label><label>Kategorie<select id="hk">${opt('a1', false)}</select></label></div><label class="haken"><input type="checkbox" id="hbar" checked> Mit abgehobenem Bargeld bezahlt (wird bei „Bargeld“ abgezogen)</label><button class="voll">Eintragen</button></form>`;
@@ -131,8 +132,15 @@ function treffer() {
 function vorschau() {
   if (!imp) return '';
   if (imp.fehler) return `<div class="hinweis">${esc(imp.fehler)}</div>`;
-  const n = imp.neu.length, u = imp.neu.filter(r => r.k === 's2').length;
-  return `<div class="hinweis" style="border-color:var(--gut)"><div><strong>${n ? n + ' neue Buchungen gefunden' : 'Keine neuen Buchungen'}</strong><br>${imp.bekannt} waren schon da.${imp.vorgemerkt ? ` ${imp.vorgemerkt} sind erst vorgemerkt und kommen beim nächsten Export.` : ''}${imp.alt ? ` ${imp.alt} liegen vor ${START}.` : ''}${n ? ` ${n - u} sind einsortiert, ${u} bleiben ungeklärt.` : ''}${imp.kkfehlt ? '<br>Darin steckt eine Kreditkartenabrechnung. Lies auch den Export der Kreditkarte ein, sonst fehlen diese Ausgaben.' : ''}</div>${n ? '<span class="reihe"><button data-a="impnein">Verwerfen</button><button class="voll" data-a="impja" id="impja">Übernehmen</button></span>' : ''}</div>${n ? `<div class="posten">${imp.neu.slice(-12).reverse().map(r => `<div class="b" style="grid-template-columns:56px minmax(0,1fr) auto"><span>${tag(r.d)}</span><span class="wer">${esc(r.h)}<small>${esc(L.NAME[r.k])}</small></span><span class="bt">${eur2(r.b)}</span></div>`).join('')}</div>` : ''}`;
+  const n = imp.neu.length, u = imp.neu.filter(r => r.k === 's2').length, p = imp.paypal, pl = p ? p.l : [], pe = pl.filter(x => x.k !== 's2').length;
+  const liste = l => `<div class="posten">${l.map(([d, h, k, b]) => `<div class="b" style="grid-template-columns:56px minmax(0,1fr) auto"><span>${tag(d)}</span><span class="wer">${esc(h)}<small>${esc(k)}</small></span><span class="bt">${eur2(b)}</span></div>`).join('')}</div>`;
+  let h = '<div class="hinweis" style="border-color:var(--gut)"><div>';
+  if (imp.bank) h += `<strong>${n ? n + (n === 1 ? ' neue Buchung' : ' neue Buchungen') + ' gefunden' : 'Keine neuen Buchungen'}</strong><br>${imp.bekannt} waren schon da.${imp.vorgemerkt ? ` ${imp.vorgemerkt} sind erst vorgemerkt und kommen beim nächsten Export.` : ''}${imp.alt ? ` ${imp.alt} liegen vor ${START}.` : ''}${n ? ` ${n - u} sind einsortiert, ${u} bleiben ungeklärt.` : ''}${imp.kkfehlt ? '<br>Darin steckt eine Kreditkartenabrechnung. Lies auch den Export der Kreditkarte ein, sonst fehlen diese Ausgaben.' : ''}${p ? '<br><br>' : ''}`;
+  if (p) h += `<strong>PayPal-Bericht: ${pl.length ? pl.length + (pl.length === 1 ? ' ungeklärte Abbuchung' : ' ungeklärte Abbuchungen') + ' erkannt' : 'keine weitere Abbuchung erkannt'}</strong><br>${pl.length ? `${pe} einsortiert${pl.length > pe ? `, ${pl.length - pe} nur mit Namen ergänzt` : ''}. ` : ''}Neue Buchungen entstehen daraus nicht.${p.ohneRef ? `<br>Bei ${p.ohneRef} ungeklärten ${p.ohneRef === 1 ? 'Abbuchung' : 'Abbuchungen'} fehlt die Belegnummer. Lies dafür den Sparkassen-Export dieses Zeitraums noch einmal ein, doppelt gezählt wird dabei nichts.` : ''}${p.fremd ? `<br>${p.fremd} ${p.fremd === 1 ? 'steht' : 'stehen'} nicht in diesem Bericht. Sie liefen über ein anderes PayPal-Konto oder liegen außerhalb des Zeitraums.` : ''}`;
+  h += `</div>${n || pl.length ? '<span class="reihe"><button data-a="impnein">Verwerfen</button><button class="voll" data-a="impja" id="impja">Übernehmen</button></span>' : ''}</div>`;
+  if (pl.length) h += `<p class="leise" style="margin:14px 0 0">Aus dem PayPal-Bericht ergänzt</p>` + liste(pl.map(x => [x.r.d, x.h || x.r.h, L.NAME[x.k] + (x.n ? ' · ' + x.n : ''), x.r.b]));
+  if (n) h += (pl.length ? '<p class="leise" style="margin:14px 0 0">Neue Buchungen</p>' : '') + liste(imp.neu.slice(-12).reverse().map(r => [r.d, r.h, L.NAME[r.k], r.b]));
+  return h;
 }
 /* ---------- Anzeige ---------- */
 let wartet = false;
@@ -167,7 +175,7 @@ async function aendere(i, neu) {
 // Jede Änderung ist ein eigener Eintrag, damit sich zwei Geräte nicht in die Quere kommen
 function merke(i, o, ok) {
   const ref = db && db.doc('aenderungen/' + i), e = { k: null, p: null, n: null, m: null, ...o };
-  if (['k', 'p', 'n', 'm'].some(f => e[f])) D.aenderungen[i] = e; else delete D.aenderungen[i];
+  if (['k', 'p', 'n', 'm', 'h'].some(f => e[f])) D.aenderungen[i] = e; else delete D.aenderungen[i];
   rechne(); zeig(true);
   return sichere(() => D.aenderungen[i] ? ref.set(e) : ref.delete(), ok);
 }
@@ -256,31 +264,60 @@ main.addEventListener('submit', async e => {
 });
 for (const t of ['dragover', 'dragleave', 'drop']) main.addEventListener(t, e => { const z = e.target.closest?.('#drop'); if (!z) return; e.preventDefault(); z.classList.toggle('an', t === 'dragover'); if (t === 'drop') lade(e.dataTransfer.files); });
 /* ---------- Export der Bank ---------- */
+// Belegnummern älterer Buchungen und der zuletzt gelesene PayPal-Bericht: gelten nur, solange die App offen ist
+const REF = new Map(); let PP = null;
+const einordnen = (r, lern) => { const m = L.merkmal(r), rg = D.regeln[rid(m)], g = lern.get(m); return rg ? rg.k : L.streng(r.h, r.z) || (g ? Object.entries(g).sort((a, b) => b[1] - a[1])[0][0] : L.nachRegeln(r.h, r.z, r.b)); };
+// Ordnet nur ungeklärte PayPal-Abbuchungen zu, und nur bei gleicher Belegnummer und gleichem Betrag
+function paypalZuordnen(lern) {
+  const o = { l: [], fremd: 0, ohneRef: 0 };
+  const alle = [...B.filter(x => x.bank.q === 'g' && x.p.length === 1 && x.k === 's2').map(x => ({ x, r: x.bank, ref: x.bank.ref || REF.get(x.i) })), ...imp.neu.filter(r => r.q === 'g' && r.k === 's2' && !r.p).map(r => ({ r, ref: r.ref }))];
+  for (const { x, r, ref } of alle) {
+    if (r.z !== 'PayPal' || r.b >= 0) continue;
+    if (!ref) { o.ohneRef++; continue; }
+    const t = PP.get(ref); if (!t || Math.abs(t.b + r.b) > .005) { o.fremd++; continue; }
+    // Zahlungen an Privatpersonen: nur nach eigener Regel oder wenn frühere PayPal-Zahlungen an sie immer gleich einsortiert waren
+    const y = { ...r, h: t.h }, frueher = t.privat && B.filter(b => b.r.z === 'PayPal' && b.k !== 's2' && b.p.length === 1 && L.merkmal(b.r) === L.merkmal(y)).map(b => b.k);
+    let k = t.privat ? D.regeln[rid(L.merkmal(y))]?.k || (frueher.length > 1 && new Set(frueher).size === 1 ? frueher[0] : 's2') : einordnen(y, lern);
+    if (k === 's2' && t.art && !t.privat) k = L.nachRegeln(t.h, t.art, r.b);
+    if (k === 'n' || L.istEin(k)) k = 's2';
+    const alt = x && D.aenderungen[x.i] || {}, h = t.h !== r.h ? t.h : null, n = alt.n || [t.art, t.hin].filter((s, i, a) => s && !s.startsWith(t.h) && a.indexOf(s) === i).join(', ').slice(0, 120);
+    if (k === 's2' && (alt.h || r.h) === (h || r.h) && (alt.n || '') === n) continue;
+    o.l.push({ i: x && x.i, r, h, k, n });
+  }
+  o.l.sort((a, b) => a.r.d < b.r.d ? 1 : -1); return o;
+}
 async function lade(dateien) {
   imp = { neu: [], bekannt: 0, alt: 0, vorgemerkt: 0, namen: [] };
-  const vorhanden = B.map(x => x.r).filter(r => r.q !== 'm'), lern = new Map();
+  const vorhanden = B.map(x => x.bank).filter(r => r.q !== 'm'), lern = new Map();
   for (const x of B) { if (x.p.length > 1 || x.k === 's2' || x.k === 'u1' || /^PayPal ohne/.test(x.r.h)) continue; const m = L.merkmal(x.r); (lern.get(m) || lern.set(m, {}).get(m))[x.k] = (lern.get(m)[x.k] || 0) + 1; }
   for (const f of dateien) {
     const buf = await f.arrayBuffer(); let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { t = new TextDecoder('windows-1252').decode(buf); }
+    const pp = L.lesePaypal(t);
+    if (pp?.ohneReferenz) { imp = { fehler: `Im PayPal-Bericht „${f.name}“ fehlt die Spalte „Bankreferenz“. Bitte bei PayPal vor dem Erstellen alle Berichtsfelder auswählen.` }; break; }
+    if (pp) { PP = new Map([...(PP || []), ...pp.beleg]); imp.pp = true; continue; }
     const e = L.leseExport(t);
-    if (!e) { imp = { fehler: `„${f.name}“ ist kein CSV-CAMT-Export der Sparkasse. Bitte im Online-Banking dieses Format wählen.` }; break; }
+    if (!e) { imp = { fehler: `„${f.name}“ ist weder ein CSV-CAMT-Export der Sparkasse noch ein PayPal-Bericht.` }; break; }
+    imp.bank = true;
     const n = L.neueZeilen(e.rows, [...vorhanden, ...imp.neu], AB);
     imp.bekannt += n.bekannt; imp.alt += n.alt; imp.vorgemerkt += e.vorgemerkt; imp.namen.push(f.name); if (e.quelle === 'k') imp.karte = true;
+    for (const [a, r] of n.paare) if (r.ref && a.i) REF.set(a.i, r.ref);
     for (const r of n.neu) {
-      const rg = D.regeln[rid(L.merkmal(r))], s = L.streng(r.h, r.z), g = lern.get(L.merkmal(r));
-      r.k = rg ? rg.k : s || (g ? Object.entries(g).sort((a, b) => b[1] - a[1])[0][0] : L.nachRegeln(r.h, r.z, r.b));
+      r.k = einordnen(r, lern);
       const p = L.teile(r.h, r.z, r.b); if (p) r.p = p;
       if (/kreditkartenabrechnung/i.test(r.z)) imp.abr = true;
       imp.neu.push(r);
     }
   }
-  if (imp.neu) imp.kkfehlt = imp.abr && !imp.karte;
+  if (imp.neu) { imp.kkfehlt = imp.abr && !imp.karte; if (PP) imp.paypal = paypalZuordnen(lern); }
   $('vorschau').innerHTML = vorschau();
 }
 async function uebernimm(b) {
-  b.disabled = true; const t = Date.now().toString(36), rows = imp.neu.map((r, n) => ({ i: 'i' + t + '-' + n, ...r })), name = imp.namen.join(', ');
-  const ok = await sichere(() => { const l = []; for (let n = 0; n < rows.length; n += 700) l.push(['pakete/imp-' + t + '-' + n / 700, { art: 'import', name, am: new Date().toISOString(), rows: rows.slice(n, n + 700) }]); return db.schreibe(l); }, rows.length + ' Buchungen übernommen');
-  if (ok) { S.m = rows[rows.length - 1].d.slice(0, 7); imp = null; geh('monat'); } else b.disabled = false;
+  b.disabled = true; const t = Date.now().toString(36), am = new Date().toISOString(), rows = imp.neu.map((r, n) => ({ i: 'i' + t + '-' + n, ...r })), name = imp.namen.join(', '), pl = imp.paypal ? imp.paypal.l : [], l = [];
+  for (let n = 0; n < rows.length; n += 700) l.push(['pakete/imp-' + t + '-' + n / 700, { art: 'import', name, am, rows: rows.slice(n, n + 700) }]);
+  // PayPal: nur Name, Kategorie und Notiz zu vorhandenen Buchungen, nie eine eigene Buchung
+  for (const x of pl) { const i = x.i || rows[imp.neu.indexOf(x.r)].i, alt = D.aenderungen[i] || {}; l.push(['aenderungen/' + i, { k: null, p: null, m: null, ...alt, h: x.h, n: x.n || null, ...(x.k === 's2' ? {} : { k: x.k }), am }]); }
+  const text = [rows.length ? rows.length + ' Buchungen übernommen' : '', pl.length ? pl.length + ' PayPal-Abbuchungen ergänzt' : ''].filter(Boolean).join(', ');
+  if (await sichere(() => db.schreibe(l), text)) { imp = null; if (rows.length) { S.m = rows[rows.length - 1].d.slice(0, 7); geh('monat'); } else zeig(true); } else b.disabled = false;
 }
 /* ---------- Ausgabe als Datei ---------- */
 async function speichere(name, data) { try { await dl.save({ filename: name, data }); } catch (e) { if (e?.code !== 'declined') melde('Die Datei konnte hier nicht gespeichert werden. Am Computer im Browser klappt es.'); } }

@@ -103,13 +103,13 @@ const Logik = (() => {
     }
     return r.d.slice(0, 7);
   }
-  function csv(text) {
+  function csv(text, trenner = ';') {
     const out = []; let z = [], f = '', q = false;
     for (let i = 0; i < text.length; i++) {
       const c = text[i];
       if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
       else if (c === '"') q = true;
-      else if (c === ';') { z.push(f); f = ''; }
+      else if (c === trenner) { z.push(f); f = ''; }
       else if (c === '\n') { z.push(f.replace(/\r$/, '')); out.push(z); z = []; f = ''; }
       else f += c;
     }
@@ -129,7 +129,10 @@ const Logik = (() => {
         if (/vorgemerkt/i.test(r[i('Info')] || '')) { vorgemerkt++; continue; }
         const d = datum(r[i('Buchungstag')]), b = zahl(r[i("Betrag")]); if (!d || isNaN(b) || !b) continue;
         const h = haendler(r[iE], r[i('Verwendungszweck')], r[i('Buchungstext')]);
-        rows.push({ d, b, h, z: kurzZweck(r[iE], r[i('Verwendungszweck')]), q: 'g' });
+        const n = { d, b, h, z: kurzZweck(r[iE], r[i('Verwendungszweck')]), q: 'g' };
+        // Belegnummer von PayPal: daran erkennt die App die Zahlung im PayPal-Bericht wieder
+        if (n.z === 'PayPal') { const m = /^\s*(\d{12,14})\b/.exec(r[i('Kundenreferenz (End-to-End)')] || '') || /^\s*(\d{12,14})\b/.exec(r[i('Verwendungszweck')] || ''); if (m) n.ref = m[1]; }
+        rows.push(n);
       }
       return { quelle: 'g', rows, vorgemerkt };
     }
@@ -143,20 +146,38 @@ const Logik = (() => {
     }
     return null;
   }
+  // Liest den Aktivitätenbericht von PayPal. Er liefert nur Namen zu Belegnummern, niemals Buchungen.
+  function lesePaypal(text) {
+    text = text.replace(/^\uFEFF/, ''); const erste = text.slice(0, text.indexOf('\n') < 0 ? undefined : text.indexOf('\n'));
+    if (!/Transaktionscode/.test(erste) || !/Brutto/.test(erste)) return null;
+    const trenner = [',', ';', '\t'].sort((a, b) => erste.split(b).length - erste.split(a).length)[0];
+    const z = csv(text, trenner), kopf = z.shift().map(norm), i = n => kopf.indexOf(n), w = (r, n) => i(n) < 0 ? '' : norm(r[i(n)]);
+    if (i('Bankreferenz') < 0 || i('Zugehöriger Transaktionscode') < 0) return { ohneReferenz: true };
+    const nach = new Map(), beleg = new Map();
+    for (const r of z) { const c = w(r, 'Transaktionscode'); if (c) (nach.get(c) || nach.set(c, []).get(c)).push(r); }
+    for (const r of z) {
+      const ref = w(r, 'Bankreferenz'); if (!ref || !/^Bankgutschrift/i.test(w(r, 'Typ'))) continue;
+      const l = nach.get(w(r, 'Zugehöriger Transaktionscode')) || [], q = l.find(x => w(x, 'Name') && !/^Warenkorb/i.test(w(x, 'Typ'))); if (!q) continue;
+      beleg.set(ref, { b: zahl(w(r, 'Brutto')), h: w(q, 'Name').replace(/ \d{6,}$/, '').slice(0, 48), privat: /^(Handyzahlung|Allgemeine Zahlung|Geld )/i.test(w(q, 'Typ')), art: w(q, 'Artikelbezeichnung') || w(q, 'Betreff'), hin: w(q, 'Hinweis') });
+    }
+    return { beleg };
+  }
   // Welche Zeilen der Datei fehlen noch? Verglichen wird je Tag und Betrag die Anzahl.
   function neueZeilen(datei, vorhanden, ab) {
     const key = r => r.q + '|' + r.d + '|' + r.b.toFixed(2), da = new Map();
-    for (const r of vorhanden) { const k = key(r); (da.get(k) || da.set(k, []).get(k)).push(schluessel(r.h)); }
-    const neu = [], offen = new Map(); let alt = 0, bekannt = 0;
+    for (const r of vorhanden) { const k = key(r); (da.get(k) || da.set(k, []).get(k)).push({ s: schluessel(r.h), r }); }
+    const neu = [], paare = [], offen = new Map(); let alt = 0, bekannt = 0;
     for (const r of datei) { if (r.d < ab) { alt++; continue; } const k = key(r); (offen.get(k) || offen.set(k, []).get(k)).push(r); }
     for (const [k, l] of offen) {
       const v = [...(da.get(k) || [])]; let rest = [];
-      for (const r of l) { const j = v.indexOf(schluessel(r.h)); if (j >= 0) { v.splice(j, 1); bekannt++; } else rest.push(r); }
+      for (const r of l) { const j = v.findIndex(x => x.s === schluessel(r.h)); if (j >= 0) { paare.push([v.splice(j, 1)[0].r, r]); bekannt++; } else rest.push(r); }
+      // Gleicher Tag und Betrag, aber anderer Name: eindeutig nur, wenn genau eine Buchung übrig ist
+      if (v.length === 1 && rest.length === 1) paare.push([v[0].r, rest[0]]);
       const n = Math.min(v.length, rest.length); bekannt += n; neu.push(...rest.slice(n));
     }
     neu.sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0);
-    return { neu, bekannt, alt };
+    return { neu, bekannt, alt, paare };
   }
-  return { einstellen, istRate: h => !!RATE && RATE.test(h), hatRate: () => !!RATE, GRUPPEN, NAME, GRUPPE, NEUTRAL, REGELN, istEin, haendler, kurzZweck, schluessel, merkmal, streng, nachRegeln, teile, monat, csv, zahl, datum, leseExport, neueZeilen, rund };
+  return { einstellen, istRate: h => !!RATE && RATE.test(h), hatRate: () => !!RATE, GRUPPEN, NAME, GRUPPE, NEUTRAL, REGELN, istEin, haendler, kurzZweck, schluessel, merkmal, streng, nachRegeln, teile, monat, csv, zahl, datum, leseExport, lesePaypal, neueZeilen, rund };
 })();
 if (typeof module !== 'undefined') module.exports = Logik;
