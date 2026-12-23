@@ -1,0 +1,343 @@
+{
+const $ = i => document.getElementById(i), main = $('main'), dlg = $('dlg'), L = Logik;
+const MON = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'], KURZ = MON.map(m => m.slice(0, 3));
+const START = 2026, AB = START + '-01-01';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nf0 = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 }), nf2 = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const mz = s => s.replace('-', '−'), eur = x => mz(nf0.format(Math.round(x) || 0)) + ' €', eur2 = x => mz(nf2.format(x)) + ' €', z0 = x => Math.round(x) ? mz(nf0.format(Math.round(x))) : '–';
+const p2 = n => String(n).padStart(2, '0'), heute = () => { const d = new Date(); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); };
+const mName = m => MON[+m.slice(5) - 1] + ' ' + m.slice(0, 4), tag = d => d.slice(8) + '.' + d.slice(5, 7) + '.';
+const vz = k => L.istEin(k) || k === 'n' ? 1 : -1; // Ausgaben werden als positive Beträge gezeigt
+const S = { v: 'monat', m: heute().slice(0, 7), auf: {}, f: { q: '', k: '', m: '' }, n: 100 };
+const jahr = () => +S.m.slice(0, 4);
+let db = null, dl = { save: async x => Tor.sichere(x.filename, x.data) }, bereit = false, fehler = '', D = { pakete: null, manuell: {}, aenderungen: {}, regeln: {}, budgets: {} }, B = [], SUM = {}, imp = null;
+
+/* ---------- Daten zusammenführen ---------- */
+function rechne() {
+  B = []; SUM = {};
+  const auf = r => {
+    const o = D.aenderungen[r.i] || {}, rg = D.regeln[rid(L.merkmal(r))];
+    const k = o.k || (rg && rg.von === r.k ? rg.k : r.k);
+    let p = o.p || (k === r.k && r.p) || [[k, r.b]];
+    if (r.bar) p = [...p, ['a6', -r.b]];
+    const mo = o.m || L.monat(r, k);
+    B.push({ r, i: r.i, k, p, mo, n: o.n || '', geaendert: !!D.aenderungen[r.i] });
+    const s = SUM[mo] ||= {};
+    for (const [kk, b] of p) s[kk] = (s[kk] || 0) + b;
+  };
+  for (const d of Object.values(D.pakete || {})) for (const r of d.rows || []) auf(r);
+  for (const [i, r] of Object.entries(D.manuell)) auf({ ...r, i });
+  B.sort((a, b) => a.r.d < b.r.d ? 1 : a.r.d > b.r.d ? -1 : a.i < b.i ? 1 : -1);
+}
+const rid = m => 'r-' + [...m].map(c => /[a-z0-9]/.test(c) ? c : c.charCodeAt(0).toString(36)).join('').slice(0, 60);
+const w = (m, k) => (SUM[m]?.[k] || 0) * vz(k);
+const ein = m => L.GRUPPEN[0].kat.reduce((a, [k]) => a + (SUM[m]?.[k] || 0), 0);
+const aus = m => -Object.entries(SUM[m] || {}).reduce((a, [k, b]) => a + (k !== 'n' && !L.istEin(k) ? b : 0), 0);
+const monate = j => KURZ.map((_, i) => j + '-' + p2(i + 1));
+const fertig = j => j < START ? [] : monate(j).filter(m => SUM[m] && m < heute().slice(0, 7));
+const schnitt = (j, f) => { const l = fertig(j); return l.length ? l.reduce((a, m) => a + f(m), 0) / l.length : null; };
+function budget(j) { for (let x = j; x >= START; x--) if (D.budgets[x]) return D.budgets[x].werte || {}; return {}; }
+function jahre() { const s = new Set([START, +heute().slice(0, 4)]); for (const m in SUM) if (+m.slice(0, 4) >= START) s.add(+m.slice(0, 4)); s.add(START + 1); return [...s].sort(); }
+function ampel(m, k) {
+  const g = budget(+m.slice(0, 4))[k]; if (!g) return null;
+  const x = w(m, k), jetzt = m === heute().slice(0, 7), t = +heute().slice(8), tage = new Date(+m.slice(0, 4), +m.slice(5), 0).getDate();
+  if (x > g + .5) return { g, x, c: 'rot', t: eur(x - g) + ' über Budget' };
+  if (jetzt && x / t * tage > g * 1.02) return { g, x, c: 'knapp', t: 'knapp, noch ' + eur(g - x) };
+  return { g, x, c: '', t: jetzt ? 'im Plan, noch ' + eur(g - x) : 'eingehalten' };
+}
+
+/* ---------- Bausteine ---------- */
+const opt = (sel, neu = true) => L.GRUPPEN.map(g => `<optgroup label="${esc(g.name)}">` + g.kat.map(([k, n]) => `<option value="${k}"${k === sel ? ' selected' : ''}>${esc(n)}</option>`).join('') + '</optgroup>').join('') + (neu ? `<option value="n"${sel === 'n' ? ' selected' : ''}>${esc(L.NAME.n)}</option>` : '');
+function zeile(x, kat) {
+  const teil = kat && (x.p.length > 1) ? x.p.filter(p => p[0] === kat).reduce((a, p) => a + p[1], 0) : x.r.b;
+  const klein = [x.n, x.r.z && x.r.z !== x.r.h ? x.r.z : '', x.p.length > 1 && !x.r.bar ? 'aufgeteilt, gesamt ' + eur2(x.r.b) : '', x.r.bar ? 'bar bezahlt' : ''].filter(Boolean).join(' · ');
+  return `<div class="b"><span>${tag(x.r.d)}</span><span class="wer">${esc(x.r.h)}${klein ? `<small>${esc(klein)}</small>` : ''}</span><span class="bt${teil > 0 ? ' plus' : ''}">${eur2(teil)}</span>`
+    + (x.p.length > 1 && !x.r.bar ? `<span class="leise">aufgeteilt</span>` : `<select id="k-${esc(x.i)}" data-kat="${esc(x.i)}" aria-label="Kategorie für ${esc(x.r.h)}">${opt(x.k)}</select>`)
+    + `<button data-a="dlg" data-i="${esc(x.i)}" aria-label="${esc(x.r.h)} bearbeiten">⋯</button></div>`;
+}
+function posten(m, k) {
+  const l = B.filter(x => x.mo === m && x.p.some(p => p[0] === k));
+  if (!l.length) return '<div class="posten leise">Keine Buchungen.</div>';
+  return `<div class="posten">${l.slice(0, 40).map(x => zeile(x, k)).join('')}${l.length > 40 ? `<button class="text" data-a="alle" data-k="${k}" data-m="${m}">Alle ${l.length} Buchungen anzeigen</button>` : ''}</div>`;
+}
+function katzeile(m, k) {
+  const a = ampel(m, k), x = w(m, k), n = B.filter(b => b.mo === m && b.p.some(p => p[0] === k)).length, o = S.auf[k], j = jahr(), sn = schnitt(j, q => w(q, k)) ?? schnitt(j - 1, q => w(q, k));
+  if (!a) return `<div class="kat"><button class="kopf flach" id="o-${k}" data-a="auf" data-k="${k}" aria-expanded="${!!o}"><span><span class="pfeil">›</span> <b>${esc(L.NAME[k])}</b> <span class="zusatz">${n} ${n === 1 ? 'Buchung' : 'Buchungen'}</span></span><span class="zusatz">${sn === null ? '' : 'Ø ' + eur(sn)}</span><span class="bt"><strong>${eur(x)}</strong></span></button>${o ? posten(m, k) : ''}</div>`;
+  return `<div class="kat ${a.c}"><button class="kopf" id="o-${k}" data-a="auf" data-k="${k}" aria-expanded="${!!o}"><span><span class="pfeil">›</span> <b>${esc(L.NAME[k])}</b></span><span class="bt"><strong>${eur(x)}</strong> von ${eur(a.g)}</span>`
+    + `<span class="balken"><i style="width:${Math.max(0, Math.min(100, x / a.g * 100)).toFixed(1)}%"></i></span><span class="ampel">${a.t}</span>`
+    + `<span class="zusatz">${sn === null ? '' : 'Ø ' + eur(sn)}</span></button>${o ? posten(m, k) : ''}</div>`;
+}
+
+/* ---------- Ansichten ---------- */
+const A = {
+  monat() {
+    const m = S.m, e = ein(m), a = aus(m), bud = budget(jahr()), ung = B.filter(x => x.mo === m && x.p.some(p => p[0] === 's2')), bk = Object.keys(L.NAME).filter(k => bud[k]);
+    let h = `<div class="reihe"><button class="blatt" data-a="blatt" data-d="-1" aria-label="Voriger Monat"${m <= START + '-01' ? ' disabled' : ''}>‹</button><select id="msel" aria-label="Monat">${jahre().flatMap(j => monate(j)).map(x => `<option value="${x}"${x === m ? ' selected' : ''}>${mName(x)}</option>`).join('')}</select><button class="blatt" data-a="blatt" data-d="1" aria-label="Nächster Monat">›</button><button class="rechts" data-a="pdfm">Monatsbericht als PDF</button></div>`;
+    h += `<div class="kpi"><div><span>Einnahmen</span><b class="zahl">${eur(e)}</b></div><div><span>Ausgaben</span><b class="zahl">${eur(a)}</b></div><div><span>${e >= a ? 'Übrig' : 'Fehlbetrag'}</span><b class="zahl ${e >= a ? 'plus' : 'minus'}">${eur(e - a)}</b></div></div>`;
+    if (!SUM[m]) return h + `<p style="margin-top:20px">Für ${mName(m)} gibt es noch keine Buchungen.</p><p><button class="voll" data-a="geh" data-v="eintragen">Export einlesen oder Ausgabe eintragen</button></p>`;
+    const fehlt = [];
+    if (!SUM[m].e1) fehlt.push('das Gehalt'); if (!B.some(x => x.mo === m && L.istRate(x.r.h)) && L.hatRate()) fehlt.push('die Hausrate');
+    if (Tor.sicherungAlt() && B.length) h += '<div class="hinweis"><span>Auf diesem Gerät gibt es keine aktuelle Sicherung.</span><button class="text" data-a="geh" data-v="sicherheit">Jetzt sichern</button></div>';
+    h += `<p class="leise">Erstattungen für Arztkosten sind bei den Ausgaben abgezogen, Umbuchungen zählen nicht mit.${fehlt.length ? ` In diesem Monat ${fehlt.length > 1 ? 'fehlen' : 'fehlt'} noch ${fehlt.join(' und ')}.` : ''}</p>`;
+    if (ung.length) h += `<div class="hinweis"><span>${ung.length} ${ung.length === 1 ? 'Buchung ist' : 'Buchungen sind'} noch ungeklärt, zusammen ${eur(w(m, 's2'))}.</span><button class="text" data-a="alle" data-k="s2" data-m="${m}">Jetzt zuordnen</button></div>`;
+    if (bk.length) h += '<h2>Budgets</h2>' + bk.map(k => katzeile(m, k)).join('');
+    h += `<h2>${bk.length ? 'Übrige Kategorien' : 'Kategorien'}</h2>`;
+    for (const g of L.GRUPPEN) {
+      const l = g.kat.map(x => x[0]).filter(k => !bud[k] && SUM[m][k] !== undefined); if (!l.length) continue;
+      h += `<div class="gruppe"><span>${esc(g.name)}</span><span>${eur(l.reduce((s, k) => s + w(m, k), 0))}</span></div>` + l.map(k => katzeile(m, k)).join('');
+    }
+    if (SUM[m].n !== undefined) h += `<div class="gruppe"><span>Umbuchungen, zählen nicht mit</span><span>${eur(SUM[m].n)}</span></div>${katzeile(m, 'n')}`;
+    return h;
+  },
+  jahr() {
+    const j = jahr(), ms = monate(j), E = ms.map(ein), U = ms.map(aus), e = E.reduce((a, b) => a + b, 0), a = U.reduce((x, y) => x + y, 0), max = Math.max(1, ...E, ...U), bud = budget(j), vj = fertig(j - 1).length > 0, nm = fertig(j).length;
+    let h = `<div class="reihe"><h2 style="margin:0;border:0;padding:0">Das Jahr ${j}</h2><button class="rechts" data-a="pdfj">Jahresübersicht als PDF</button></div><div class="kpi"><div><span>Einnahmen</span><b class="zahl">${eur(e)}</b></div><div><span>Ausgaben</span><b class="zahl">${eur(a)}</b></div><div><span>${e >= a ? 'Übrig' : 'Fehlbetrag'}</span><b class="zahl ${e >= a ? 'plus' : 'minus'}">${eur(e - a)}</b></div></div>`;
+    const gross = ms.reduce((s, m) => s + w(m, 'w4'), 0);
+    if (gross > 1) h += `<p class="leise">Ohne die einmaligen Großausgaben von ${eur(gross)}: ${eur(e - a + gross)}.</p>`;
+    h += `<div class="saeulen">${ms.map((m, i) => `<button data-a="zum" data-m="${m}" aria-label="${mName(m)}: Einnahmen ${eur(E[i])}, Ausgaben ${eur(U[i])}" title="${mName(m)}: ${eur(E[i])} / ${eur(U[i])}"><i style="height:${Math.max(0, E[i] / max * 100).toFixed(1)}%"></i><i style="height:${Math.max(0, U[i] / max * 100).toFixed(1)}%"></i></button>`).join('')}</div><div class="monate">${KURZ.map(x => `<span>${x}</span>`).join('')}</div><p class="leg leise" style="margin-top:8px"><i></i>Einnahmen<i class="a"></i>Ausgaben</p>`;
+    const zelle = (k, m) => { const x = w(m, k), u = bud[k] && x > bud[k] + .5; return `<td class="${u ? 'ueber' : ''}">${Math.round(x) ? `<button data-a="alle" data-k="${k}" data-m="${m}" title="Buchungen anzeigen">${z0(x)}</button>` : '–'}</td>`; };
+    h += `<h2>Kategorien und Monate</h2><p class="leise">In Euro. Ein Klick auf eine Zahl zeigt die Buchungen.${Object.keys(bud).some(k => bud[k]) ? ' Rot heißt: über dem Monatsbudget.' : ''} Ø ist der Schnitt der ${nm} abgeschlossenen Monate.</p><div class="scroll"><table><thead><tr><th>Kategorie</th>${KURZ.map(x => `<th>${x}</th>`).join('')}<th>Summe</th><th>Ø</th>${vj ? `<th>Ø ${j - 1}</th>` : ''}</tr></thead><tbody>`;
+    const rest = f => { const l = ms.map(f), v = schnitt(j, f); return l.map(x => `<td>${z0(x)}</td>`).join('') + `<td class="sum">${z0(l.reduce((p, q) => p + q, 0))}</td><td>${v === null ? '–' : z0(v)}</td>` + (vj ? `<td>${z0(schnitt(j - 1, f))}</td>` : ''); };
+    for (const g of L.GRUPPEN) {
+      const l = g.kat.map(x => x[0]).filter(k => ms.some(m => SUM[m]?.[k]) || (vj && fertig(j - 1).some(m => SUM[m]?.[k]))); if (!l.length) continue;
+      if (l.length > 1) h += `<tr class="g"><td>${esc(g.name)}</td>${rest(m => l.reduce((s, k) => s + w(m, k), 0))}</tr>`;
+      for (const k of l) { const f = m => w(m, k), v = schnitt(j, f); h += `<tr${l.length > 1 ? '' : ' class="g"'}><td>${esc(L.NAME[k])}</td>${ms.map(m => zelle(k, m)).join('')}<td class="sum">${z0(ms.reduce((s, m) => s + f(m), 0))}</td><td>${v === null ? '–' : z0(v)}</td>${vj ? `<td>${z0(schnitt(j - 1, f))}</td>` : ''}</tr>`; }
+    }
+    return h + `<tr class="s"><td>Ausgaben gesamt</td>${rest(aus)}</tr><tr class="s"><td>Übrig</td>${rest(m => ein(m) - aus(m))}</tr></tbody></table></div>`;
+  },
+  buchungen() {
+    const f = S.f, l = treffer(), s = l.reduce((a, x) => a + (f.k && x.p.length > 1 ? x.p.filter(p => p[0] === f.k).reduce((q, p) => q + p[1], 0) : x.r.b), 0);
+    return `<div class="felder"><label>Suchen<input id="fq" type="search" value="${esc(f.q)}" placeholder="Händler, Zweck, Notiz oder Betrag"></label><label>Kategorie<select id="fk"><option value="">Alle Kategorien</option>${opt(f.k)}</select></label><label>Zeitraum<select id="fm"><option value="">Ganzes Jahr ${jahr()}</option>${monate(jahr()).map(m => `<option value="${m}"${m === f.m ? ' selected' : ''}>${mName(m)}</option>`).join('')}</select></label></div>
+    <div class="reihe"><strong>${l.length} ${l.length === 1 ? 'Buchung' : 'Buchungen'}, Summe ${eur2(s)}</strong>${f.k !== 's2' ? '<button class="text" data-a="ung">Nur ungeklärte zeigen</button>' : ''}${f.q || f.k || f.m ? '<button class="text" data-a="leer">Filter aufheben</button>' : ''}${dl ? '<button class="rechts" data-a="csv">Liste als CSV</button>' : ''}</div>
+    <div style="margin-top:8px">${l.slice(0, S.n).map(x => zeile(x, f.k)).join('') || '<p style="margin-top:16px">Keine Buchung passt zu diesem Filter.</p>'}</div>${l.length > S.n ? `<p style="margin-top:14px"><button data-a="mehr">Weitere ${Math.min(100, l.length - S.n)} anzeigen</button></p>` : ''}`;
+  },
+  eintragen() {
+    const j = jahr(), bud = budget(j), pk = Object.entries(D.pakete || {}).filter(([, d]) => d.art === 'import').sort((a, b) => a[1].am < b[1].am ? 1 : -1), rg = Object.entries(D.regeln), l = B.find(x => x.r.q === 'g'), lk = B.find(x => x.r.q === 'k');
+    let h = `<h2 style="margin-top:0">Export der Sparkasse einlesen</h2><p><strong>Die Datei wird nur auf diesem Gerät gelesen und nirgends hochgeladen.</strong> Gespeichert werden die Buchungen daraus, verschlüsselt.</p><p>Im Online-Banking bei den Umsätzen „CSV-CAMT“ exportieren, für Girokonto und Kreditkarte getrennt. Doppelte Buchungen erkennt das Haushaltsbuch, der Zeitraum darf sich also überschneiden.</p>
+    <p class="leise">Letzte Buchung Girokonto: ${l ? tag(l.r.d) + l.r.d.slice(0, 4) : '–'} · Kreditkarte: ${lk ? tag(lk.r.d) + lk.r.d.slice(0, 4) : '–'}</p>
+    <div class="drop" id="drop"><label for="datei" style="margin-bottom:8px;color:var(--ink)">CSV-Dateien hierher ziehen oder auswählen</label><input type="file" id="datei" accept=".csv,.CSV,text/csv" multiple>${Tor.demo ? '<p style="margin:12px 0 0"><button data-a="beispiel">Beispiel-Export einlesen</button></p>' : ''}</div><div id="vorschau">${vorschau()}</div>`;
+    h += `<h2>Ausgabe oder Einnahme von Hand</h2><p>Für alles, was auf keinem Konto auftaucht. Kartenzahlungen kommen mit dem nächsten Export.</p><form id="hand"><div class="felder"><label>Datum<input type="date" id="hd" required></label><label>Betrag in Euro<input id="hb" inputmode="decimal" placeholder="12,50" required></label><label>Wofür<input id="hh" maxlength="60" placeholder="Wochenmarkt" required></label><label>Kategorie<select id="hk">${opt('a1', false)}</select></label></div><label class="haken"><input type="checkbox" id="hbar" checked> Mit abgehobenem Bargeld bezahlt (wird bei „Bargeld“ abgezogen)</label><button class="voll">Eintragen</button></form>`;
+    h += `<h2>Monatsbudgets ${j}</h2><p>Leere Felder haben kein Budget. Ohne eigene Werte gelten die des Vorjahres.</p><div class="budgets">${L.GRUPPEN.slice(1).flatMap(g => g.kat).filter(([k]) => k !== 'g2' && k !== 's2').map(([k, n]) => { const v = schnitt(j, m => w(m, k)) ?? schnitt(j - 1, m => w(m, k)); return `<label>${esc(n)}<input id="b-${k}" data-bud="${k}" inputmode="numeric" value="${bud[k] ? nf0.format(bud[k]) : ''}" placeholder="${v === null ? '' : 'Ø ' + nf0.format(v)}"></label>`; }).join('')}</div>`;
+    if (rg.length) h += `<h2>Gelernte Regeln</h2>${rg.map(([i, r]) => `<div class="kat reihe" style="padding:6px 4px"><span>${esc(r.h)} → <b>${esc(L.NAME[r.k])}</b></span><button class="text rechts" data-a="regelweg" data-i="${esc(i)}">Entfernen</button></div>`).join('')}`;
+    if (pk.length) h += `<h2>Eingelesene Exporte</h2>${pk.map(([i, d]) => `<div class="kat reihe" style="padding:6px 4px"><span>${esc(d.name)}<br><span class="leise">${(d.rows || []).length} Buchungen, eingelesen am ${esc(tag(d.am) + d.am.slice(0, 4))}</span></span><button class="text rechts" data-a="impweg" data-i="${esc(i)}">Rückgängig machen</button></div>`).join('')}`;
+    return h;
+  },
+  sicherheit: () => Tor.ansicht(),
+};
+function treffer() {
+  const f = S.f, j = String(jahr()), q = f.q.trim().toLowerCase();
+  return B.filter(x => (f.m ? x.mo === f.m : x.mo.startsWith(j)) && (!f.k || x.p.some(p => p[0] === f.k)) && (!q || (x.r.h + ' ' + (x.r.z || '') + ' ' + x.n + ' ' + nf2.format(x.r.b) + ' ' + L.NAME[x.k]).toLowerCase().includes(q)));
+}
+function vorschau() {
+  if (!imp) return '';
+  if (imp.fehler) return `<div class="hinweis">${esc(imp.fehler)}</div>`;
+  const n = imp.neu.length, u = imp.neu.filter(r => r.k === 's2').length;
+  return `<div class="hinweis" style="border-color:var(--gut)"><div><strong>${n ? n + ' neue Buchungen gefunden' : 'Keine neuen Buchungen'}</strong><br>${imp.bekannt} waren schon da.${imp.vorgemerkt ? ` ${imp.vorgemerkt} sind erst vorgemerkt und kommen beim nächsten Export.` : ''}${imp.alt ? ` ${imp.alt} liegen vor ${START}.` : ''}${n ? ` ${n - u} sind einsortiert, ${u} bleiben ungeklärt.` : ''}${imp.kkfehlt ? '<br>Darin steckt eine Kreditkartenabrechnung. Lies auch den Export der Kreditkarte ein, sonst fehlen diese Ausgaben.' : ''}</div>${n ? '<span class="reihe"><button data-a="impnein">Verwerfen</button><button class="voll" data-a="impja" id="impja">Übernehmen</button></span>' : ''}</div>${n ? `<div class="posten">${imp.neu.slice(-12).reverse().map(r => `<div class="b" style="grid-template-columns:56px minmax(0,1fr) auto"><span>${tag(r.d)}</span><span class="wer">${esc(r.h)}<small>${esc(L.NAME[r.k])}</small></span><span class="bt">${eur2(r.b)}</span></div>`).join('')}</div>` : ''}`;
+}
+/* ---------- Anzeige ---------- */
+let wartet = false;
+function zeig(sofort) {
+  $('jahre').innerHTML = jahre().map(j => `<button data-a="jahr" data-j="${j}" aria-pressed="${j === jahr()}">${j}</button>`).join('');
+  for (const a of document.querySelectorAll('nav a')) a.getAttribute('href') === '#' + S.v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  if (!bereit) { if (fehler) main.innerHTML = `<div class="hinweis">${esc(fehler)}</div>`; return; }
+  const f = document.activeElement, tippt = f && main.contains(f) && /INPUT|SELECT|TEXTAREA/.test(f.tagName);
+  if (tippt && !sofort) { wartet = true; return; }
+  wartet = false;
+  const id = f && main.contains(f) ? f.id : '', pos = tippt && f.type === 'search' ? f.selectionStart : null, werte = {};
+  for (const e of main.querySelectorAll('#hand input,#hand select,#sich input:not([type=file])')) werte[e.id] = e.type === 'checkbox' ? e.checked : e.value;
+  main.innerHTML = A[S.v]();
+  for (const i in werte) { const e = $(i); if (e) e.type === 'checkbox' ? e.checked = werte[i] : e.value = werte[i]; }
+  if ($('hd') && !$('hd').value) $('hd').value = heute();
+  if (id && $(id)) { $(id).focus({ preventScroll: true }); if (pos !== null) $(id).setSelectionRange(pos, pos); }
+}
+main.addEventListener('focusout', () => setTimeout(() => { if (wartet) zeig(); }, 0));
+let mt; const melde = t => { $('meldung').textContent = t; clearTimeout(mt); mt = setTimeout(() => $('meldung').textContent = '', 5000); };
+async function sichere(f, ok) {
+  if (!db) return melde('Speichern ist gerade nicht möglich.');
+  try { const st = await f(); if (ok) melde(ok + (st === 'vorgemerkt' ? '. Wird gesendet, sobald wieder Internet da ist.' : '')); return true; } catch (e) {
+    melde(e && e.code === 'permission-denied' ? 'Nicht gespeichert: Dieses Konto ist nicht freigeschaltet.' : 'Nicht gespeichert. Bitte noch einmal versuchen.'); return false;
+  }
+}
+const finde = i => B.find(x => x.i === i);
+async function aendere(i, neu) {
+  const alt = D.aenderungen[i] || {}, o = { ...alt, ...neu, am: new Date().toISOString() };
+  for (const k in o) if (o[k] === null || o[k] === '') delete o[k];
+  return merke(i, o);
+}
+// Jede Änderung ist ein eigener Eintrag, damit sich zwei Geräte nicht in die Quere kommen
+function merke(i, o, ok) {
+  const ref = db && db.doc('aenderungen/' + i), e = { k: null, p: null, n: null, m: null, ...o };
+  if (['k', 'p', 'n', 'm'].some(f => e[f])) D.aenderungen[i] = e; else delete D.aenderungen[i];
+  rechne(); zeig(true);
+  return sichere(() => D.aenderungen[i] ? ref.set(e) : ref.delete(), ok);
+}
+/* ---------- Bearbeiten ---------- */
+let dx = null;
+function dialog(i) {
+  const x = finde(i); if (!x) return;
+  dx = { i, teile: x.p.length > 1 && !x.r.bar ? x.p.map(p => [...p]) : null };
+  dlg.innerHTML = `<h2 style="margin:0 0 6px;border:0">${esc(x.r.h)}</h2><p class="leise">${tag(x.r.d)}${x.r.d.slice(0, 4)} · ${eur2(x.r.b)}${x.r.z ? ' · ' + esc(x.r.z) : ''}</p>
+  <div id="d-ein"><label>Kategorie<select id="d-k">${opt(x.k)}</select></label></div><div id="d-teile"></div>${x.r.bar ? '' : '<button class="text" data-a="teilen" id="d-tb">Auf mehrere Kategorien aufteilen</button>'}
+  <div class="felder"><label>Zählt für Monat<input type="month" id="d-m" value="${x.mo}" min="${START}-01"></label><label>Notiz<input id="d-n" maxlength="120" value="${esc(x.n)}"></label></div>
+  ${x.r.q === 'm' ? '' : `<label class="haken" id="d-rl"><input type="checkbox" id="d-r"> Alle Buchungen von „${esc(x.r.h)}“ so einsortieren, auch künftige</label>`}
+  <div class="reihe" style="margin-top:14px"><button class="voll" data-a="dsave">Speichern</button><button data-a="dzu">Abbrechen</button>${x.r.q === 'm' ? '<button class="text rechts" data-a="dweg">Löschen</button>' : x.geaendert ? '<button class="text rechts" data-a="dreset">Zurücksetzen</button>' : ''}</div>`;
+  teile(); dlg.showModal();
+}
+function teile() {
+  const t = dx.teile, x = finde(dx.i); $('d-ein').hidden = !!t; if ($('d-rl')) $('d-rl').hidden = !!t; if ($('d-tb')) $('d-tb').textContent = t ? 'Nicht aufteilen' : 'Auf mehrere Kategorien aufteilen';
+  if (!t) { $('d-teile').innerHTML = ''; return; }
+  $('d-teile').innerHTML = t.map(([k, b], n) => `<div class="teil"><select data-tk="${n}" aria-label="Kategorie Teil ${n + 1}">${opt(k)}</select><input data-tb="${n}" inputmode="decimal" aria-label="Betrag Teil ${n + 1}" value="${nf2.format(Math.abs(b))}"><button data-a="tweg" data-n="${n}" aria-label="Teil ${n + 1} entfernen">×</button></div>`).join('') + `<div class="reihe"><button class="text" data-a="tneu">Weiterer Teil</button><span class="leise" id="d-rest"></span></div>`;
+  rest(x);
+}
+const rest = x => { const r = L.rund(Math.abs(x.r.b) - dx.teile.reduce((a, t) => a + Math.abs(t[1] || 0), 0)); $('d-rest').textContent = r ? 'noch ' + eur2(r) + ' zu verteilen' : 'geht auf'; return r; };
+dlg.addEventListener('input', e => { const t = e.target.dataset; if (t.tk !== undefined) dx.teile[t.tk][0] = e.target.value; if (t.tb !== undefined) { dx.teile[t.tb][1] = Math.abs(L.zahl(e.target.value) || 0) * Math.sign(finde(dx.i).r.b); rest(finde(dx.i)); } });
+dlg.addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a, x = finde(dx.i);
+  if (a === 'dzu') return dlg.close();
+  if (a === 'teilen') { dx.teile = dx.teile ? null : [[x.k, x.r.b], ['s2', 0]]; return teile(); }
+  if (a === 'tneu') { const r = L.rund(Math.abs(x.r.b) - dx.teile.reduce((s, t) => s + Math.abs(t[1]), 0)); dx.teile.push(['s2', Math.max(0, r) * Math.sign(x.r.b)]); return teile(); }
+  if (a === 'tweg') { dx.teile.splice(+b.dataset.n, 1); if (dx.teile.length < 2) dx.teile = null; return teile(); }
+  if (a === 'dreset') { dlg.close(); return merke(dx.i, {}, 'Zurückgesetzt'); }
+  if (a === 'dweg') { dlg.close(); const i = dx.i; delete D.manuell[i]; rechne(); zeig(true); return sichere(() => db.doc('manuell/' + i).delete(), 'Gelöscht'); }
+  if (a === 'dsave') {
+    if (dx.teile && rest(x)) return melde('Die Teile ergeben noch nicht den ganzen Betrag.');
+    const k = dx.teile ? null : $('d-k').value, m = $('d-m').value, regel = $('d-r')?.checked && !dx.teile, o = { p: dx.teile, n: $('d-n').value.trim(), m: m && m !== L.monat(x.r, k || x.k) ? m : null };
+    dlg.close();
+    if (regel) {
+      const mk = L.merkmal(x.r), r = { m: mk, h: x.r.h, von: x.r.k, k, am: new Date().toISOString() }, id = rid(mk); D.regeln[id] = r;
+      if (await sichere(() => db.doc('regeln/' + id).set(r))) await aendere(x.i, { ...o, k: null }); melde('Regel gemerkt');
+    } else await aendere(x.i, { ...o, k: k && k !== x.r.k || k && D.regeln[rid(L.merkmal(x.r))] ? k : null });
+  }
+});
+/* ---------- Bedienung ---------- */
+const geh = v => { S.v = v; if (location.hash !== '#' + v) location.hash = v; zeig(true); scrollTo(0, 0); };
+addEventListener('hashchange', () => { const v = location.hash.slice(1); if (A[v] && v !== S.v) { S.v = v; zeig(true); scrollTo(0, 0); } });
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]'); if (!b || dlg.contains(b)) return; const d = b.dataset;
+  switch (d.a) {
+    case 'jahr': { const j = +d.j, h = heute(); S.m = j === +h.slice(0, 4) ? h.slice(0, 7) : j < +h.slice(0, 4) ? j + '-12' : j + '-01'; S.f.m = ''; zeig(true); break; }
+    case 'blatt': { let [j, m] = S.m.split('-').map(Number); m += +d.d; if (m < 1) { m = 12; j--; } if (m > 12) { m = 1; j++; } if (j >= START) S.m = j + '-' + p2(m); zeig(true); break; }
+    case 'auf': S.auf[d.k] = !S.auf[d.k]; zeig(true); break;
+    case 'alle': S.f = { q: '', k: d.k, m: d.m }; S.n = 100; geh('buchungen'); break;
+    case 'zum': S.m = d.m; geh('monat'); break;
+    case 'geh': geh(d.v); break;
+    case 'ung': S.f.k = 's2'; zeig(true); break;
+    case 'leer': S.f = { q: '', k: '', m: '' }; zeig(true); break;
+    case 'mehr': S.n += 100; zeig(true); break;
+    case 'dlg': dialog(d.i); break;
+    case 'regelweg': delete D.regeln[d.i]; rechne(); zeig(true); sichere(() => db.doc('regeln/' + d.i).delete(), 'Regel entfernt'); break;
+    case 'impweg': if (b.dataset.sicher) sichere(() => db.doc('pakete/' + d.i).delete(), 'Export entfernt'); else { b.dataset.sicher = 1; b.textContent = 'Wirklich entfernen?'; } break;
+    case 'beispiel': lade([beispielExport()]); break;
+    case 'impnein': imp = null; zeig(true); break;
+    case 'impja': uebernimm(b); break;
+    case 'pdfm': case 'pdfj': pdf(d.a === 'pdfj', b); break;
+    case 'csv': exportiere(); break;
+  }
+});
+main.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.kat) { const x = finde(t.dataset.kat), k = t.value, rg = D.regeln[rid(L.merkmal(x.r))]; t.blur(); aendere(x.i, { k: k === x.r.k && !rg ? null : k }).then(o => o && melde(x.r.h + ' → ' + L.NAME[k])); }
+  else if (t.id === 'msel') { S.m = t.value; zeig(true); }
+  else if (t.id === 'fk') { S.f.k = t.value; S.n = 100; zeig(true); }
+  else if (t.id === 'fm') { S.f.m = t.value; S.n = 100; zeig(true); }
+  else if (t.id === 'datei') lade([...t.files]).then(() => { t.value = ''; });
+  else if (t.dataset.bud) {
+    const j = jahr(), v = L.zahl(t.value), werte = { ...budget(j) }; if (v > 0) werte[t.dataset.bud] = Math.round(v); else delete werte[t.dataset.bud];
+    D.budgets[j] = { werte }; sichere(() => db.doc('budgets/' + j).set({ werte }), 'Budget gespeichert');
+  }
+});
+let st; main.addEventListener('input', e => { if (e.target.id === 'fq') { S.f.q = e.target.value; S.n = 100; clearTimeout(st); st = setTimeout(() => zeig(true), 200); } });
+main.addEventListener('submit', async e => {
+  if (e.target.id !== 'hand') return;
+  e.preventDefault(); const b = Math.abs(L.zahl($('hb').value)), k = $('hk').value, d = $('hd').value;
+  if (!b) return melde('Bitte einen Betrag eingeben, zum Beispiel 12,50.'); if (d < AB) return melde('Das Haushaltsbuch beginnt am 1. Januar ' + START + '.');
+  const plus = L.istEin(k) || k === 'g2', r = { d, b: plus ? b : -b, h: $('hh').value.trim(), z: '', k, q: 'm', bar: $('hbar').checked && !plus, am: new Date().toISOString() }, i = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  if (await sichere(() => db.doc('manuell/' + i).set(r), r.h + ' eingetragen')) { $('hb').value = ''; $('hh').value = ''; $('hh').focus(); }
+});
+for (const t of ['dragover', 'dragleave', 'drop']) main.addEventListener(t, e => { const z = e.target.closest?.('#drop'); if (!z) return; e.preventDefault(); z.classList.toggle('an', t === 'dragover'); if (t === 'drop') lade(e.dataTransfer.files); });
+/* ---------- Export der Bank ---------- */
+async function lade(dateien) {
+  imp = { neu: [], bekannt: 0, alt: 0, vorgemerkt: 0, namen: [] };
+  const vorhanden = B.map(x => x.r).filter(r => r.q !== 'm'), lern = new Map();
+  for (const x of B) { if (x.p.length > 1 || x.k === 's2' || x.k === 'u1' || /^PayPal ohne/.test(x.r.h)) continue; const m = L.merkmal(x.r); (lern.get(m) || lern.set(m, {}).get(m))[x.k] = (lern.get(m)[x.k] || 0) + 1; }
+  for (const f of dateien) {
+    const buf = await f.arrayBuffer(); let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { t = new TextDecoder('windows-1252').decode(buf); }
+    const e = L.leseExport(t);
+    if (!e) { imp = { fehler: `„${f.name}“ ist kein CSV-CAMT-Export der Sparkasse. Bitte im Online-Banking dieses Format wählen.` }; break; }
+    const n = L.neueZeilen(e.rows, [...vorhanden, ...imp.neu], AB);
+    imp.bekannt += n.bekannt; imp.alt += n.alt; imp.vorgemerkt += e.vorgemerkt; imp.namen.push(f.name); if (e.quelle === 'k') imp.karte = true;
+    for (const r of n.neu) {
+      const rg = D.regeln[rid(L.merkmal(r))], s = L.streng(r.h, r.z), g = lern.get(L.merkmal(r));
+      r.k = rg ? rg.k : s || (g ? Object.entries(g).sort((a, b) => b[1] - a[1])[0][0] : L.nachRegeln(r.h, r.z, r.b));
+      const p = L.teile(r.h, r.z, r.b); if (p) r.p = p;
+      if (/kreditkartenabrechnung/i.test(r.z)) imp.abr = true;
+      imp.neu.push(r);
+    }
+  }
+  if (imp.neu) imp.kkfehlt = imp.abr && !imp.karte;
+  $('vorschau').innerHTML = vorschau();
+}
+async function uebernimm(b) {
+  b.disabled = true; const t = Date.now().toString(36), rows = imp.neu.map((r, n) => ({ i: 'i' + t + '-' + n, ...r })), name = imp.namen.join(', ');
+  const ok = await sichere(() => { const l = []; for (let n = 0; n < rows.length; n += 700) l.push(['pakete/imp-' + t + '-' + n / 700, { art: 'import', name, am: new Date().toISOString(), rows: rows.slice(n, n + 700) }]); return db.schreibe(l); }, rows.length + ' Buchungen übernommen');
+  if (ok) { S.m = rows[rows.length - 1].d.slice(0, 7); imp = null; geh('monat'); } else b.disabled = false;
+}
+/* ---------- Ausgabe als Datei ---------- */
+async function speichere(name, data) { try { await dl.save({ filename: name, data }); } catch (e) { if (e?.code !== 'declined') melde('Die Datei konnte hier nicht gespeichert werden. Am Computer im Browser klappt es.'); } }
+function exportiere() { const q = s => '"' + String(s ?? '').replace(/"/g, '""').replace(/^([=+@-])/, "'$1") + '"'; speichere('Haushaltsbuch_' + jahr() + '.csv', '\uFEFF' + ['Datum;Monat;Händler;Zweck;Notiz;Kategorie;Betrag', ...treffer().flatMap(x => x.p.map(([k, b]) => [x.r.d, x.mo, q(x.r.h), q(x.r.z), q(x.n), q(L.NAME[k]), b.toFixed(2).replace('.', ',')].join(';')))].join('\r\n')); }
+const skript = s => new Promise((ok, no) => { const e = document.createElement('script'); e.src = s; e.onload = ok; e.onerror = no; document.head.append(e); });
+async function pdf(ganz, b) {
+  if (!dl) return melde('PDF-Dateien lassen sich in dieser Ansicht nicht speichern.');
+  b.disabled = true;
+  try {
+    if (!window.jspdf) { await skript('jspdf.js'); await skript('jspdf-tabelle.js'); }
+    const doc = ganz ? pdfJahr() : pdfMonat();
+    await speichere(ganz ? `Haushaltsbuch_Jahr_${jahr()}.pdf` : `Haushaltsbuch_${S.m}.pdf`, doc.output('blob'));
+  } catch (e) { melde('Das PDF konnte nicht erstellt werden. Bitte noch einmal versuchen.'); }
+  b.disabled = false;
+}
+const NAVY = [22, 50, 74], GRAU = [91, 100, 112], px = s => s.replace(/−/g, '-');
+function kopf(doc, titel, unter) { const W = doc.internal.pageSize.getWidth(); doc.setFillColor(...NAVY).rect(14, 12, W - 28, 1.2, 'F'); doc.setFont('times', 'bold').setFontSize(20).setTextColor(...NAVY).text(titel, 14, 23); doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(...GRAU).text(unter, 14, 28.5); }
+function kennzahlen(doc, y, l) { const W = doc.internal.pageSize.getWidth() - 28, b = (W - 8) / 3; l.forEach(([n, v], i) => { const x = 14 + i * (b + 4); doc.setFillColor(242, 245, 248).rect(x, y, b, 15, 'F'); doc.setFillColor(...NAVY).rect(x, y, b, .8, 'F'); doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(...GRAU).text(n, x + 3, y + 5.5); doc.setFont('times', 'bold').setFontSize(14).setTextColor(...NAVY).text(px(v), x + 3, y + 12); }); }
+const tab = { theme: 'plain', styles: { font: 'helvetica', fontSize: 8.6, cellPadding: 1.25, textColor: [35, 39, 43], lineColor: [223, 227, 232], lineWidth: { bottom: .15 } }, headStyles: { fillColor: NAVY, textColor: 255, fontStyle: 'bold' }, margin: { left: 14, right: 14 } };
+const stand = () => 'Stand ' + heute().split('-').reverse().join('.');
+function pdfMonat() {
+  const m = S.m, e = ein(m), a = aus(m), doc = new jspdf.jsPDF(), bud = budget(jahr());
+  kopf(doc, mName(m), 'Haushaltsbuch · ' + stand()); kennzahlen(doc, 32, [['Einnahmen', eur(e)], ['Ausgaben', eur(a)], [e >= a ? 'Übrig' : 'Fehlbetrag', eur(e - a)]]);
+  let y = 52; const bk = Object.keys(L.NAME).filter(k => bud[k]);
+  if (bk.length) { doc.autoTable({ ...tab, startY: y, head: [['Budget', 'ausgegeben', 'Budget', 'Stand']], body: bk.map(k => { const p = ampel(m, k); return [L.NAME[k], px(eur(p.x)), px(eur(p.g)), { content: px(p.t), styles: { fontStyle: 'bold', textColor: p.c === 'rot' ? [179, 51, 43] : p.c === 'knapp' ? [154, 100, 18] : [46, 125, 91] } }]; }), columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' } }, didParseCell: h => { if (h.section === 'head' && (h.column.index === 1 || h.column.index === 2)) h.cell.styles.halign = 'right'; } }); y = doc.lastAutoTable.finalY + 6; }
+  const body = []; for (const g of L.GRUPPEN) { const l = g.kat.map(x => x[0]).filter(k => SUM[m]?.[k]); if (!l.length) continue; body.push([{ content: g.name, styles: { fontStyle: 'bold', textColor: NAVY, fillColor: [242, 245, 248] } }, { content: px(eur(l.reduce((s, k) => s + w(m, k), 0))), styles: { fontStyle: 'bold', textColor: NAVY, fillColor: [242, 245, 248], halign: 'right' } }]); if (l.length > 1 || L.NAME[l[0]] !== g.name) for (const k of l) body.push(['   ' + L.NAME[k], { content: px(eur(w(m, k))), styles: { halign: 'right' } }]); }
+  const klein = { ...tab, styles: { ...tab.styles, fontSize: 7.9, cellPadding: .95 } }, r = { content: 'Betrag', styles: { halign: 'right' } };
+  doc.autoTable({ ...klein, startY: y, head: [['Kategorie', r]], body, margin: { left: 14, right: 109 } });
+  const top = B.filter(x => x.mo === m && x.r.b < 0 && x.k !== 'n').sort((p, q) => p.r.b - q.r.b).slice(0, 15);
+  doc.setPage(1); doc.autoTable({ ...klein, startY: y, head: [['Größte Ausgaben', '', r]], body: top.map(x => [tag(x.r.d), x.r.h.slice(0, 34), { content: px(eur2(x.r.b)), styles: { halign: 'right' } }]), margin: { left: 105, right: 14 }, columnStyles: { 0: { cellWidth: 12 } }, didParseCell: h => { if (h.section === 'head' && h.column.index === 0) h.cell.colSpan = 2; } });
+  const u = B.filter(x => x.mo === m && x.p.some(p => p[0] === 's2')).length; if (u) doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(...GRAU).text(`${u} Buchungen sind noch ungeklärt.`, 105, doc.lastAutoTable.finalY + 6);
+  return doc;
+}
+function pdfJahr() {
+  const j = jahr(), ms = monate(j), doc = new jspdf.jsPDF({ orientation: 'landscape' }), E = ms.reduce((s, m) => s + ein(m), 0), U = ms.reduce((s, m) => s + aus(m), 0), bud = budget(j);
+  kopf(doc, 'Haushaltsbuch ' + j, 'Alle Beträge in Euro · ' + stand()); kennzahlen(doc, 32, [['Einnahmen', eur(E)], ['Ausgaben', eur(U)], [E >= U ? 'Übrig' : 'Fehlbetrag', eur(E - U)]]);
+  const reihe = (n, f, s, k) => { const v = schnitt(j, f); return [{ content: n, styles: s }, ...ms.map(m => ({ content: px(z0(f(m))), styles: { ...s, ...(k && bud[k] && f(m) > bud[k] + .5 ? { textColor: [179, 51, 43], fontStyle: 'bold' } : {}) } })), { content: px(z0(ms.reduce((q, m) => q + f(m), 0))), styles: { ...s, fontStyle: 'bold' } }, { content: v === null ? '–' : px(z0(v)), styles: s }]; };
+  const G = { fontStyle: 'bold', textColor: NAVY, fillColor: [242, 245, 248] }, body = [];
+  for (const g of L.GRUPPEN) { const l = g.kat.map(x => x[0]).filter(k => ms.some(m => SUM[m]?.[k])); if (!l.length) continue; if (l.length > 1) { body.push(reihe(g.name, m => l.reduce((s, k) => s + w(m, k), 0), G)); for (const k of l) body.push(reihe('   ' + L.NAME[k], m => w(m, k), {}, k)); } else body.push(reihe(L.NAME[l[0]], m => w(m, l[0]), G, l[0])); }
+  body.push(reihe('Ausgaben gesamt', aus, G), reihe('Übrig', m => ein(m) - aus(m), G));
+  doc.autoTable({ ...tab, startY: 51, styles: { ...tab.styles, fontSize: 7, cellPadding: { top: .55, bottom: .55, left: .8, right: .8 }, halign: 'right' }, head: [['Kategorie', ...KURZ, 'Summe', 'Ø']], body, columnStyles: { 0: { halign: 'left', cellWidth: 58 } }, didParseCell: h => { if (h.column.index === 0) h.cell.styles.halign = 'left'; }, margin: { left: 14, right: 14, bottom: 8 } });
+  return doc;
+}
+/* ---------- Start ---------- */
+dlg.addEventListener('close', () => { if (wartet) zeig(true); });
+// Erst nach dem Entschlüsseln aufgerufen, siehe tor.js
+window.Haushaltsbuch = { start(speicher) {
+  db = speicher; const v = location.hash.slice(1); if (A[v]) S.v = v; let erst = true;
+  const uhr = setTimeout(() => { if (!bereit) main.innerHTML = '<p>Die Datenbank ist noch nicht erreichbar. Sobald die Verbindung steht, erscheinen die Buchungen von selbst.</p>'; }, 12000);
+  for (const c of ['einstellungen', 'aenderungen', 'regeln', 'budgets', 'manuell', 'pakete']) db.abonniere(c, s => {
+    const o = {}; for (const x of s.docs) o[x.id] = x.data();
+    if (c === 'einstellungen') L.einstellen(o.haushalt); else D[c] = o;
+    if (!D.pakete) return; clearTimeout(uhr); bereit = true; rechne();
+    if (erst) { erst = false; if (!SUM[S.m]) S.m = Object.keys(SUM).filter(m => m <= S.m).sort().pop() || S.m; }
+    if (dlg.open) wartet = true; else zeig();
+  });
+  return { zeig, melde };
+} };
+}
+Tor.start();
