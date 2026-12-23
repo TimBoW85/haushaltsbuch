@@ -10,7 +10,7 @@ const mName = m => MON[+m.slice(5) - 1] + ' ' + m.slice(0, 4), tag = d => d.slic
 const vz = k => L.istEin(k) || k === 'n' ? 1 : -1; // Ausgaben werden als positive Beträge gezeigt
 const S = { v: 'monat', m: heute().slice(0, 7), auf: {}, f: { q: '', k: '', m: '' }, n: 100 };
 const jahr = () => +S.m.slice(0, 4);
-let db = null, dl = { save: async x => Tor.sichere(x.filename, x.data) }, bereit = false, fehler = '', KONTO = null, D = { pakete: null, manuell: {}, aenderungen: {}, regeln: {}, budgets: {} }, B = [], SUM = {}, imp = null;
+let db = null, dl = { save: async x => Tor.sichere(x.filename, x.data) }, bereit = false, fehler = '', KONTO = null, D = { pakete: null, manuell: {}, aenderungen: {}, regeln: {}, budgets: {}, planung: {} }, B = [], SUM = {}, imp = null;
 
 /* ---------- Daten zusammenführen ---------- */
 function rechne() {
@@ -69,7 +69,7 @@ function katzeile(m, k) {
     + `<span class="zusatz">${sn === null ? '' : 'Ø ' + eur(sn)}</span></button>${o ? posten(m, k) : ''}</div>`;
 }
 
-/* ---------- Kontostand und Aussicht ---------- */
+/* ---------- Kontostand ---------- */
 // Fortgeschrieben wird ab dem eingetragenen Stand mit den Buchungen des Girokontos, die danach kamen
 const giro = () => B.filter(x => x.bank.q === 'g').map(x => x.bank);
 function kontostand() {
@@ -78,18 +78,9 @@ function kontostand() {
   if (KONTO.tag !== null && KONTO.tag !== undefined) b += tag - KONTO.tag; // am selben Tag später gebucht
   return { b: L.rund(b), d };
 }
-// Fehlt die Hausrate noch, wird die letzte bekannte abgezogen
-function fehlendeRate(m) {
-  if (!L.hatRate()) return 0; const l = {};
-  for (const x of B) if (L.istRate(x.r.h)) l[x.mo] = (l[x.mo] || 0) - x.r.b;
-  if (l[m]) return 0; const v = Object.keys(l).filter(x => x < m).sort().pop(); return v ? L.rund(l[v]) : 0;
-}
-function lage(m, saldo) {
-  const jetzt = m === heute().slice(0, 7), rate = SUM[m].e1 && m <= heute().slice(0, 7) ? fehlendeRate(m) : 0, k = jetzt ? kontostand() : null, z = [];
-  if (rate) z.push(`<div><span>${saldo - rate >= 0 ? 'Voraussichtlich übrig' : 'Voraussichtlich Fehlbetrag'}<small>nach der Hausrate von ${eur(rate)}, ohne weitere Einkäufe</small></span><b class="zahl ${saldo - rate >= 0 ? 'plus' : 'minus'}">${eur(saldo - rate)}</b></div>`);
-  if (k) z.push(`<div><span>Girokonto<small>gebucht bis ${tag(k.d)}${k.d.slice(0, 4)} · <button class="text" data-a="konto">Anpassen</button></small></span><b class="zahl ${k.b < 0 ? 'minus' : ''}">${eur(k.b)}</b></div>`);
-  else if (jetzt) z.push('<div><span>Girokonto<small>Einmal eintragen, danach schreibt ihn jeder Export fort.</small></span><button data-a="konto">Kontostand eintragen</button></div>');
-  return z.length ? `<div class="lage">${z.join('')}</div>` : '';
+function lage(m) {
+  if (m !== heute().slice(0, 7)) return ''; const k = kontostand();
+  return `<div class="lage"><div>${k ? `<span>Girokonto<small>gebucht bis ${tag(k.d)}${k.d.slice(0, 4)} · <button class="text" data-a="konto">Anpassen</button></small></span><b class="zahl ${k.b < 0 ? 'minus' : ''}">${eur(k.b)}</b>` : '<span>Girokonto<small>Einmal eintragen, danach schreibt ihn jeder Export fort.</small></span><button data-a="konto">Kontostand eintragen</button>'}</div></div>`;
 }
 function kontodialog() {
   const k = kontostand(); dx = {};
@@ -104,6 +95,105 @@ function kontospeichern() {
   const k = KONTO; dlg.close(); zeig(true); sichere(() => db.doc('einstellungen/konto').set(k), 'Kontostand gespeichert');
 }
 
+/* ---------- Auswertungen und Prognose ---------- */
+const plusM = (m, n) => { const [j, x] = m.split('-').map(Number), i = j * 12 + x - 1 + n; return Math.floor(i / 12) + '-' + p2(i % 12 + 1); };
+const W = { f: 'ea', art: 'm', rueck: 6, sel: '', gross: false }; // Auswahl in der Ansicht
+const OFFEN = ['e3', 'e4', 'w4', 'u1']; // lässt sich nicht aus dem Schnitt ableiten, zählt nur als geplanter Posten
+const FEST = ['e1', 'e2', 'w1', 'w2', 'w3', 'v1', 'v2', 't1', 't2', 'k1']; // kommt einmal im Monat, nicht über den Monat verteilt
+const volle = () => Object.keys(SUM).filter(m => m >= START + '-01' && m < heute().slice(0, 7) && SUM[m].e1).sort().slice(-12);
+// Erwartete Summen je Kategorie, Ausgaben negativ wie in SUM
+function erwartet(m) {
+  const jetzt = heute().slice(0, 7), ist = SUM[m] || {}; if (m < jetzt) return ist;
+  const v = volle(), o = {}, plan = {}, jm = +heute().slice(8) / new Date(+m.slice(0, 4), +m.slice(5), 0).getDate();
+  for (const p of Object.values(D.planung)) if (p.m === m) plan[p.k] = (plan[p.k] || 0) + p.b;
+  for (const g of L.GRUPPEN) for (const [k] of g.kat) {
+    let x = 0;
+    if (k === 'e1' || k === 'e2') { const l = [...v, jetzt].filter(q => SUM[q]?.[k]).pop(); x = l ? SUM[l][k] : 0; }
+    else if (!OFFEN.includes(k) && v.length) x = v.reduce((a, q) => a + (SUM[q][k] || 0), 0) / v.length;
+    const i = ist[k] || 0, p = plan[k] || 0;
+    if (m === jetzt) { // laufender Monat: Gebuchtes bleibt, nur der Rest wird geschätzt
+      if (OFFEN.includes(k) || FEST.includes(k)) { x += p; x = x < 0 ? Math.min(x, i) : x > 0 ? Math.max(x, i) : i; } else x = i + x * (1 - jm) + p;
+    } else x += p + i;
+    if (x) o[k] = x;
+  }
+  return o;
+}
+const kats = f => f === 'ein' ? L.GRUPPEN[0].kat.map(x => x[0]) : f === 'aus' ? L.GRUPPEN.slice(1).flatMap(g => g.kat).map(x => x[0]) : f[0] === 'G' ? L.GRUPPEN.find(g => g.id === f.slice(2)).kat.map(x => x[0]) : [f.slice(2)];
+const sicht = f => kats(f).filter(k => W.gross || k !== 'w4' || f === 'K:w4');
+const vorz = (f, k) => L.istEin(k) || f === 'K:g2' ? 1 : -1;
+const mass = (s, f) => sicht(f).reduce((a, k) => a + (s[k] || 0) * vorz(f, k), 0);
+const reihen = () => W.f === 'ea' ? ['ein', 'aus'] : [W.f];
+const rName = f => f === 'ein' ? 'Einnahmen' : f === 'aus' ? 'Ausgaben' : f[0] === 'G' ? L.GRUPPEN.find(g => g.id === f.slice(2)).name : L.NAME[f.slice(2)];
+const istEinnahme = f => f === 'ein' || f === 'G:E' || f[0] === 'K' && (L.istEin(f.slice(2)) || f === 'K:g2');
+const addiere = l => { const o = {}; for (const s of l) for (const k in s) o[k] = (o[k] || 0) + s[k]; return o; };
+function spalten() {
+  const jetzt = heute().slice(0, 7), eine = (id, ms, kurz, lang) => ({ id, ms, kurz, lang, ist: addiere(ms.map(m => m <= jetzt ? SUM[m] || {} : {})), soll: addiere(ms.map(erwartet)), art: ms[ms.length - 1] < jetzt ? 'ist' : ms[0] > jetzt ? 'prog' : 'teil' });
+  if (W.art === 'j') { const bis = +jetzt.slice(0, 4) + 1, l = []; for (let j = START; j <= bis; j++) l.push(eine(String(j), monate(j), String(j), 'Jahr ' + j)); return l; }
+  const l = []; for (let n = -W.rueck; n <= 6; n++) { const m = plusM(jetzt, n); if (m >= START + '-01') l.push(eine(m, [m], KURZ[+m.slice(5) - 1], mName(m))); } return l;
+}
+function schritte(lo, hi) { const r = (hi - lo) / 4 || 1, e = 10 ** Math.floor(Math.log10(r)), s = [1, 2, 2.5, 5, 10].find(x => x * e >= r) * e, o = []; for (let v = Math.floor(lo / s) * s; v < hi + s * .999; v += s) o.push(Math.round(v * 100) / 100); return o; }
+function diagramm(sp) {
+  const rs = reihen(), b = Math.max(280, Math.min(1120, main.clientWidth - parseFloat(getComputedStyle(main).paddingLeft) * 2)), H = 250, l = 50, r = 4, o = 22, u = 40, ph = H - o - u;
+  const d = sp.map(c => rs.map(f => ({ f, i: mass(c.ist, f), s: mass(c.soll, f) }))), alle = d.flat().flatMap(x => [x.i, x.s]);
+  const bud = W.art === 'm' && W.f[0] === 'K' ? budget(jahr())[W.f.slice(2)] : 0, v = volle(), mittel = W.f !== 'ea' && W.art === 'm' && v.length > 1 ? v.reduce((a, m) => a + mass(SUM[m], W.f), 0) / v.length : null;
+  const linie = bud ? ['Budget', bud] : mittel ? ['Ø', mittel] : null, t = schritte(Math.min(0, ...alle), Math.max(1, ...alle, linie ? linie[1] : 0)), lo = t[0], hi = t[t.length - 1];
+  const y = x => o + ph * (hi - x) / (hi - lo), band = (b - l - r) / sp.length, n = rs.length, bb = Math.min(24, (band - 6 - (n - 1) * 2) / n);
+  const saeule = (x, a, e, kl) => { const y1 = y(Math.max(a, e)), h = Math.abs(y(a) - y(e)); if (h < .6) return ''; const q = Math.min(4, bb / 2, h), oben = e >= a; return `<path class="${kl}" d="${oben ? `M${x},${y1 + h}V${y1 + q}Q${x},${y1} ${x + q},${y1}H${x + bb - q}Q${x + bb},${y1} ${x + bb},${y1 + q}V${y1 + h}Z` : `M${x},${y1}V${y1 + h - q}Q${x},${y1 + h} ${x + q},${y1 + h}H${x + bb - q}Q${x + bb},${y1 + h} ${x + bb},${y1 + h - q}V${y1}Z`}"/>`; };
+  let g = t.map(x => `<line class="gl${x === 0 ? ' null' : ''}" x1="${l}" x2="${b - r}" y1="${y(x)}" y2="${y(x)}"/><text class="ax" x="${l - 6}" y="${y(x) + 4}" text-anchor="end">${mz(nf0.format(x))}</text>`).join('');
+  sp.forEach((c, i) => {
+    const x0 = l + band * i, xs = x0 + (band - n * bb - (n - 1) * 2) / 2; let s = '';
+    d[i].forEach((z, j) => { const x = xs + j * (bb + 2), fa = istEinnahme(z.f) ? 'ein' : 'aus'; if (c.art !== 'prog') s += saeule(x, 0, z.i, 'sb ' + fa); if (c.art !== 'ist' && z.s - (c.art === 'prog' ? 0 : z.i)) { const von = c.art === 'prog' ? 0 : z.i; if (Math.abs(z.s) > Math.abs(von)) s += saeule(x, von, z.s, 'sp ' + fa); } });
+    if (W.sel === c.id) g = `<rect class="wahl" x="${x0 + 1}" y="${o - 6}" width="${band - 2}" height="${H - o + 4}" rx="5"/>` + g;
+    const j = i === 0 || c.id.slice(5) === '01' ? c.id.slice(0, 4) : '';
+    g += s + `<text class="ax${W.sel === c.id ? ' fett' : ''}" x="${x0 + band / 2}" y="${H - 22}" text-anchor="middle">${band < 24 && i % 2 ? '' : c.kurz}</text>${W.art === 'm' && j ? `<text class="ax" x="${x0 + band / 2}" y="${H - 7}" text-anchor="middle">${j}</text>` : ''}`
+      + `<rect class="treff" x="${x0}" y="0" width="${band}" height="${H}" tabindex="0" role="button" data-a="wsel" data-s="${c.id}" aria-label="${esc(c.lang + (c.art === 'ist' ? '' : ', Prognose') + ': ' + d[i].map(z => rName(z.f) + ' ' + eur(c.art === 'ist' ? z.i : z.s)).join(', '))}"/>`;
+  });
+  if (linie) g += `<line class="ref" x1="${l}" x2="${b - r}" y1="${y(linie[1])}" y2="${y(linie[1])}"/><text class="ax hof" x="${b - r - 2}" y="${y(linie[1]) - 6}" text-anchor="end">${linie[0]} ${eur(linie[1])}</text>`;
+  const muster = f => `<pattern id="mu-${f}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="mg ${f}" width="6" height="6"/><rect class="ms ${f}" width="2.4" height="6"/></pattern>`;
+  return `<div class="legende">${rs.map(f => `<span><i class="${istEinnahme(f) ? 'ein' : 'aus'}"></i>${esc(rName(f))}</span>`).join('')}<span><i class="pr"></i>Prognose</span></div><div class="dia"><svg width="${b}" height="${H}" viewBox="0 0 ${b} ${H}" role="group" aria-label="Diagramm"><defs>${muster('ein')}${muster('aus')}</defs>${g}</svg></div>`;
+}
+function rangliste(c) {
+  const prog = c.art !== 'ist', s = prog ? c.soll : c.ist, f = W.f === 'ea' ? 'aus' : W.f; let l, titel;
+  if (f[0] === 'K') {
+    const k = f.slice(2), h = {}; if (c.art === 'prog') return '';
+    for (const x of B) if (c.ms.includes(x.mo)) for (const [kk, b] of x.p) if (kk === k) { const q = L.schluessel(x.r.h).slice(0, 14).trim() || x.r.h; (h[q] ||= { n: x.r.h, b: 0 }).b += b * vorz(f, k); }
+    l = Object.values(h).sort((a, b) => b.b - a.b).slice(0, 10); titel = 'Größte Posten nach Händler'; if (!l.length) return '';
+  } else {
+    l = sicht(f).map(k => ({ n: L.NAME[k], k: 'K:' + k, b: (s[k] || 0) * vorz(f, k) }));
+    // In der Gesamtsicht zählen Arztkosten nach Abzug der Erstattungen, sonst sähen sie viel zu hoch aus
+    if (f === 'aus') { l = l.filter(x => x.k !== 'K:g1' && x.k !== 'K:g2'); l.push({ n: 'Gesundheit nach Erstattungen', k: 'G:G', b: -((s.g1 || 0) + (s.g2 || 0)) }); }
+    l = l.filter(x => Math.abs(x.b) >= .5).sort((a, b) => b.b - a.b); titel = f === 'ein' || f === 'G:E' ? 'Woher das Geld kommt' : 'Wohin das Geld geht'; }
+  const max = Math.max(1, ...l.map(x => x.b)), sum = l.reduce((a, x) => a + Math.max(0, x.b), 0);
+  return `<h3>${titel}, ${esc(c.lang)}${prog && f[0] !== 'K' ? ' (Prognose)' : ''}</h3><div class="rang">${l.map(x => { const i = `<span class="rn">${esc(x.n)}</span><span class="rb">${eur(x.b)}${x.b > 0 && f[0] !== 'K' ? `<small>${Math.round(x.b / sum * 100)} %</small>` : ''}</span><span class="rl"><i class="${istEinnahme(f) ? 'ein' : 'aus'}" style="width:${Math.max(0, x.b / max * 100)}%"></i></span>`; return x.k ? `<button data-a="wkat" data-k="${x.k}">${i}</button>` : `<div>${i}</div>`; }).join('')}</div>`;
+}
+function werteTabelle(sp) {
+  const rs = reihen(), ea = W.f === 'ea';
+  return `<details id="wtab"${W.tab ? ' open' : ''}><summary>Alle Werte als Tabelle</summary><div class="scroll"><table><thead><tr><th>${W.art === 'j' ? 'Jahr' : 'Monat'}</th>${rs.map(f => `<th>${esc(rName(f))}</th>`).join('')}${ea ? '<th>Übrig</th>' : ''}</tr></thead><tbody>${sp.map(c => { const v = rs.map(f => mass(c.art === 'ist' ? c.ist : c.soll, f)); return `<tr><td>${esc(W.art === 'j' ? c.id : c.lang)}${c.art === 'ist' ? '' : c.art === 'teil' ? ' (erwartet)' : ' (Prognose)'}</td>${v.map(x => `<td>${z0(x)}</td>`).join('')}${ea ? `<td>${z0(v[0] - v[1])}</td>` : ''}</tr>`; }).join('')}</tbody></table></div></details>`;
+}
+function geplant() {
+  const jetzt = heute().slice(0, 7), l = Object.entries(D.planung).sort((a, b) => a[1].m < b[1].m ? -1 : 1);
+  return `<h2>Geplante Posten</h2><p>Trag hier ein, was die Prognose nicht wissen kann: Urlaub, Steuererstattung, größere Anschaffungen. Regelmäßiges ist schon enthalten.</p>${l.map(([i, p]) => `<div class="kat reihe" style="padding:6px 4px"><span>${esc(p.h)}<br><span class="leise">${mName(p.m)} · ${esc(L.NAME[p.k])}${p.m < jetzt ? ' · vorbei' : ''}</span></span><b class="rechts zahl" style="font-size:17px">${eur(p.b)}</b><button class="text" data-a="planweg" data-i="${esc(i)}" aria-label="${esc(p.h)} entfernen">Entfernen</button></div>`).join('')}
+  <form id="plan"><div class="felder"><label>Wofür<input id="ph" maxlength="60" placeholder="Restzahlung Urlaub" required></label><label>Betrag in Euro<input id="pb" inputmode="decimal" placeholder="1.200" required></label><label>Monat<select id="pm">${Array.from({ length: 18 }, (_, n) => plusM(jetzt, n)).map(m => `<option value="${m}">${mName(m)}</option>`).join('')}</select></label><label>Kategorie<select id="pk">${opt('u1', false)}</select></label></div><button class="voll">Einplanen</button></form>`;
+}
+function auswertung() {
+  const sp = spalten(), v = volle(), jetzt = heute().slice(0, 7), ea = W.f === 'ea'; if (!sp.some(c => c.id === W.sel)) W.sel = (sp.find(c => c.art === 'teil') || sp[sp.length - 1]).id;
+  const c = sp.find(x => x.id === W.sel), folge = Array.from({ length: 6 }, (_, n) => erwartet(plusM(jetzt, n + 1))), dm = (l, f) => l.length ? l.reduce((a, s) => a + mass(s, f), 0) / l.length : 0, vs = v.map(m => SUM[m]), hatGross = ea || W.f === 'aus' || W.f === 'G:W';
+  const wahl = (f, n) => `<option value="${f}"${W.f === f ? ' selected' : ''}>${esc(n)}</option>`;
+  let h = `<div class="felder"><label>Was<select id="wf">${wahl('ea', 'Einnahmen und Ausgaben')}${wahl('ein', 'Alle Einnahmen')}${wahl('aus', 'Alle Ausgaben')}${L.GRUPPEN.map(g => `<optgroup label="${esc(g.name)}">${g.kat.length > 1 && g.id !== 'E' ? wahl('G:' + g.id, g.name + ' gesamt') : ''}${g.kat.map(([k, n]) => wahl('K:' + k, n)).join('')}</optgroup>`).join('')}</select></label><label>Zeitraum<select id="wz">${[['m6', 'Monate, 6 zurück'], ['m12', 'Monate, 12 zurück'], ['j', 'Jahre']].map(([x, n]) => `<option value="${x}"${x === (W.art === 'j' ? 'j' : 'm' + W.rueck) ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div>`;
+  if (hatGross) h += `<label class="haken"><input type="checkbox" id="wg"${W.gross ? ' checked' : ''}> Einmalige Großausgaben mitzählen</label>`;
+  if (!v.length) return h + '<p style="margin-top:16px">Für eine Auswertung braucht es mindestens einen vollen Monat mit Gehalt.</p>' + geplant();
+  h += `<h2>${esc(ea ? 'Einnahmen und Ausgaben' : rName(W.f))} ${W.art === 'j' ? 'je Jahr' : 'je Monat'}</h2>`;
+  const nk = v.length + (v.length === 1 ? ' vollen Monat' : ' vollen Monaten');
+  if (ea) { const a = dm(folge, 'ein'), b = dm(folge, 'aus'); h += `<p>Für die nächsten sechs Monate rechnet die Prognose im Schnitt mit <strong>${eur(a)}</strong> Einnahmen und <strong>${eur(b)}</strong> Ausgaben. ${a >= b ? 'Übrig bleiben' : 'Es fehlen'} <strong>${eur(Math.abs(a - b))}</strong> im Monat.</p>`; }
+  else { const a = dm(vs, W.f), b = dm(folge, W.f); h += OFFEN.includes(W.f.slice(2)) ? `<p>In den letzten ${nk} waren es im Schnitt <strong>${eur(a)}</strong>. Eine Prognose gibt es hier nur aus geplanten Posten.</p>` : `<p>In den letzten ${nk} waren es im Schnitt <strong>${eur(a)}</strong>. Die Prognose für die nächsten sechs Monate liegt bei <strong>${eur(b)}</strong> im Monat.</p>`; }
+  h += diagramm(sp);
+  const w1 = reihen().map(f => ({ f, i: mass(c.ist, f), s: mass(c.soll, f) }));
+  h += `<div class="wahlzeile"><strong>${esc(c.lang)}</strong>${w1.map(z => `<span>${esc(rName(z.f))} <b>${eur(c.art === 'prog' ? z.s : z.i)}</b>${c.art === 'teil' ? ` bisher, erwartet <b>${eur(z.s)}</b>` : ''}</span>`).join('')}${ea ? `<span>${c.art === 'ist' ? 'Übrig' : 'Übrig erwartet'} <b>${eur(c.art === 'ist' ? w1[0].i - w1[1].i : w1[0].s - w1[1].s)}</b></span>` : ''}${c.art === 'prog' ? '<span class="leise">Prognose</span>' : ''}</div><p class="leise">Tippe auf eine Säule, um ${W.art === 'j' ? 'ein anderes Jahr' : 'einen anderen Monat'} zu wählen.</p>`;
+  h += rangliste(c) + werteTabelle(sp) + geplant();
+  const zf = ea ? 'aus' : W.f, regel = vs.map(s => sicht(zf).filter(k => !OFFEN.includes(k)).reduce((a, k) => a + (s[k] || 0) * vorz(zf, k), 0)), mi = regel.reduce((a, x) => a + x, 0) / regel.length, ab = regel.reduce((a, x) => a + Math.abs(x - mi), 0) / regel.length;
+  return h + `<h2>So rechnet die Prognose</h2><p>Gehalt und Kindergeld werden mit dem letzten Stand fortgeschrieben. Alle regelmäßigen Ausgaben zählen mit dem Schnitt aus ${nk}. Urlaub, Steuererstattung, Geldgeschenke und Großausgaben sind nur enthalten, wenn sie oben eingeplant sind.</p>${ab >= 1 ? `<p>Es bleibt eine Schätzung: ${ea || W.f === 'aus' ? 'Die regelmäßigen Ausgaben' : 'Die Beträge'} lagen bisher in einem einzelnen Monat im Schnitt ${eur(ab)} über oder unter dem Mittelwert.</p>` : ''}`;
+}
+
 /* ---------- Ansichten ---------- */
 const A = {
   monat() {
@@ -113,7 +203,7 @@ const A = {
     if (!SUM[m]) return h + `<p style="margin-top:20px">Für ${mName(m)} gibt es noch keine Buchungen.</p><p><button class="voll" data-a="geh" data-v="eintragen">Export einlesen oder Ausgabe eintragen</button></p>`;
     const fehlt = [];
     if (!SUM[m].e1) fehlt.push('das Gehalt'); if (!B.some(x => x.mo === m && L.istRate(x.r.h)) && L.hatRate()) fehlt.push('die Hausrate');
-    h += lage(m, e - a);
+    h += lage(m);
     if (Tor.sicherungAlt() && B.length) h += '<div class="hinweis"><span>Auf diesem Gerät gibt es keine aktuelle Sicherung.</span><button class="text" data-a="geh" data-v="sicherheit">Jetzt sichern</button></div>';
     h += `<p class="leise">Erstattungen für Arztkosten sind bei den Ausgaben abgezogen, Umbuchungen zählen nicht mit.${fehlt.length ? ` In diesem Monat ${fehlt.length > 1 ? 'fehlen' : 'fehlt'} noch ${fehlt.join(' und ')}.` : ''}</p>`;
     if (ung.length) h += `<div class="hinweis"><span>${ung.length} ${ung.length === 1 ? 'Buchung ist' : 'Buchungen sind'} noch ungeklärt, zusammen ${eur(w(m, 's2'))}.</span><button class="text" data-a="alle" data-k="s2" data-m="${m}">Jetzt zuordnen</button></div>`;
@@ -159,6 +249,7 @@ const A = {
     if (pk.length) h += `<h2>Eingelesene Exporte</h2>${pk.map(([i, d]) => `<div class="kat reihe" style="padding:6px 4px"><span>${esc(d.name)}<br><span class="leise">${(d.rows || []).length} Buchungen, eingelesen am ${esc(tag(d.am) + d.am.slice(0, 4))}</span></span><button class="text rechts" data-a="impweg" data-i="${esc(i)}">Rückgängig machen</button></div>`).join('')}`;
     return h;
   },
+  auswertung,
   sicherheit: () => Tor.ansicht(),
 };
 function treffer() {
@@ -182,14 +273,14 @@ function vorschau() {
 let wartet = false;
 function zeig(sofort) {
   $('jahre').innerHTML = jahre().map(j => `<button data-a="jahr" data-j="${j}" aria-pressed="${j === jahr()}">${j}</button>`).join('');
-  for (const a of document.querySelectorAll('nav a')) a.getAttribute('href') === '#' + S.v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  for (const a of document.querySelectorAll('nav a')) a.getAttribute('href') === '#' + S.v ? (a.setAttribute('aria-current', 'page'), a.parentElement.scrollLeft = a.offsetLeft - a.parentElement.offsetLeft - 40) : a.removeAttribute('aria-current');
   if (!bereit) { if (fehler) main.innerHTML = `<div class="hinweis">${esc(fehler)}</div>`; return; }
   const f = document.activeElement, tippt = f && main.contains(f) && /INPUT|SELECT|TEXTAREA/.test(f.tagName);
   if (tippt && !sofort) { wartet = true; return; }
   wartet = false;
   const id = f && main.contains(f) ? f.id : '', pos = tippt && f.type === 'search' ? f.selectionStart : null, werte = {};
-  for (const e of main.querySelectorAll('#hand input,#hand select,#sich input:not([type=file])')) werte[e.id] = e.type === 'checkbox' ? e.checked : e.value;
-  main.innerHTML = A[S.v]();
+  for (const e of main.querySelectorAll('#hand input,#hand select,#plan input,#plan select,#sich input:not([type=file])')) werte[e.id] = e.type === 'checkbox' ? e.checked : e.value;
+  $('tipp').hidden = true; main.innerHTML = A[S.v]();
   for (const i in werte) { const e = $(i); if (e) e.type === 'checkbox' ? e.checked = werte[i] : e.value = werte[i]; }
   if ($('hd') && !$('hd').value) $('hd').value = heute();
   if (id && $(id)) { $(id).focus({ preventScroll: true }); if (pos !== null) $(id).setSelectionRange(pos, pos); }
@@ -271,6 +362,9 @@ document.addEventListener('click', async e => {
     case 'mehr': S.n += 100; zeig(true); break;
     case 'dlg': dialog(d.i); break;
     case 'konto': kontodialog(); break;
+    case 'wsel': W.sel = d.s; zeig(true); { const r = main.querySelector(`[data-s="${d.s}"]`); if (r) r.focus({ preventScroll: true }); } break;
+    case 'wkat': W.f = d.k; zeig(true); scrollTo(0, 0); break;
+    case 'planweg': { const i = d.i; delete D.planung[i]; zeig(true); sichere(() => db.doc('planung/' + i).delete(), 'Entfernt'); break; }
     case 'regelweg': delete D.regeln[d.i]; rechne(); zeig(true); sichere(() => db.doc('regeln/' + d.i).delete(), 'Regel entfernt'); break;
     case 'impweg': if (b.dataset.sicher) sichere(() => db.doc('pakete/' + d.i).delete(), 'Export entfernt'); else { b.dataset.sicher = 1; b.textContent = 'Wirklich entfernen?'; } break;
     case 'beispiel': lade([beispielExport()]); break;
@@ -284,6 +378,9 @@ main.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.kat) { const x = finde(t.dataset.kat), k = t.value, rg = D.regeln[rid(L.merkmal(x.r))]; t.blur(); aendere(x.i, { k: k === x.r.k && !rg ? null : k }).then(o => o && melde(x.r.h + ' → ' + L.NAME[k])); }
   else if (t.id === 'msel') { S.m = t.value; zeig(true); }
+  else if (t.id === 'wf') { W.f = t.value; zeig(true); }
+  else if (t.id === 'wz') { W.art = t.value[0]; if (W.art === 'm') W.rueck = +t.value.slice(1); W.sel = ''; zeig(true); }
+  else if (t.id === 'wg') { W.gross = t.checked; zeig(true); }
   else if (t.id === 'fk') { S.f.k = t.value; S.n = 100; zeig(true); }
   else if (t.id === 'fm') { S.f.m = t.value; S.n = 100; zeig(true); }
   else if (t.id === 'datei') lade([...t.files]).then(() => { t.value = ''; });
@@ -294,6 +391,12 @@ main.addEventListener('change', e => {
 });
 let st; main.addEventListener('input', e => { if (e.target.id === 'fq') { S.f.q = e.target.value; S.n = 100; clearTimeout(st); st = setTimeout(() => zeig(true), 200); } });
 main.addEventListener('submit', async e => {
+  if (e.target.id === 'plan') {
+    e.preventDefault(); const b = Math.abs(L.zahl($('pb').value)), k = $('pk').value, h = $('ph').value.trim(); if (!b) return melde('Bitte einen Betrag eingeben, zum Beispiel 1.200.');
+    const i = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), r = { h, m: $('pm').value, k, b: L.istEin(k) || k === 'g2' ? b : -b, am: new Date().toISOString() };
+    if (await sichere(() => db.doc('planung/' + i).set(r), h + ' eingeplant')) { D.planung[i] = r; $('ph').value = ''; $('pb').value = ''; document.activeElement.blur(); zeig(true); }
+    return;
+  }
   if (e.target.id !== 'hand') return;
   e.preventDefault(); const b = Math.abs(L.zahl($('hb').value)), k = $('hk').value, d = $('hd').value;
   if (!b) return melde('Bitte einen Betrag eingeben, zum Beispiel 12,50.'); if (d < AB) return melde('Das Haushaltsbuch beginnt am 1. Januar ' + START + '.');
@@ -301,6 +404,12 @@ main.addEventListener('submit', async e => {
   if (await sichere(() => db.doc('manuell/' + i).set(r), r.h + ' eingetragen')) { $('hb').value = ''; $('hh').value = ''; $('hh').focus(); }
 });
 for (const t of ['dragover', 'dragleave', 'drop']) main.addEventListener(t, e => { const z = e.target.closest?.('#drop'); if (!z) return; e.preventDefault(); z.classList.toggle('an', t === 'dragover'); if (t === 'drop') lade(e.dataTransfer.files); });
+main.addEventListener('keydown', e => { if (e.target.dataset.a === 'wsel' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); } });
+main.addEventListener('toggle', e => { if (e.target.id === 'wtab') W.tab = e.target.open; }, true);
+// Am Computer zeigt schon das Überfahren mit der Maus die Werte
+main.addEventListener('pointermove', e => { const r = e.pointerType === 'mouse' && e.target.closest?.('.treff'), t = $('tipp'); if (!r) { t.hidden = true; return; } t.textContent = r.getAttribute('aria-label'); t.hidden = false; t.style.left = Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8) + 'px'; t.style.top = e.clientY + 16 + 'px'; });
+main.addEventListener('pointerleave', () => { $('tipp').hidden = true; });
+let breite = innerWidth; addEventListener('resize', () => { if (S.v === 'auswertung' && Math.abs(innerWidth - breite) > 4) { breite = innerWidth; zeig(); } });
 /* ---------- Export der Bank ---------- */
 // Belegnummern älterer Buchungen und der zuletzt gelesene PayPal-Bericht: gelten nur, solange die App offen ist
 const REF = new Map(); let PP = null;
@@ -405,7 +514,7 @@ dlg.addEventListener('close', () => { if (wartet) zeig(true); });
 window.Haushaltsbuch = { start(speicher) {
   db = speicher; const v = location.hash.slice(1); if (A[v]) S.v = v; let erst = true;
   const uhr = setTimeout(() => { if (!bereit) main.innerHTML = '<p>Die Datenbank ist noch nicht erreichbar. Sobald die Verbindung steht, erscheinen die Buchungen von selbst.</p>'; }, 12000);
-  for (const c of ['einstellungen', 'aenderungen', 'regeln', 'budgets', 'manuell', 'pakete']) db.abonniere(c, s => {
+  for (const c of ['einstellungen', 'aenderungen', 'regeln', 'budgets', 'manuell', 'planung', 'pakete']) db.abonniere(c, s => {
     const o = {}; for (const x of s.docs) o[x.id] = x.data();
     if (c === 'einstellungen') { L.einstellen(o.haushalt); KONTO = o.konto || null; } else D[c] = o;
     if (!D.pakete) return; clearTimeout(uhr); bereit = true; rechne();

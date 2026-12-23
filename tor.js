@@ -83,7 +83,7 @@ const Tor = (() => {
     if (!imp.l) return `<form id="fi" class="hinweis"><label>Familienkennwort dieser Sicherung vom ${esc(imp.am)}<input type="password" id="ik" autocomplete="off" required></label><button class="voll">Öffnen</button></form>`;
     return `<div class="hinweis"><span><strong>${imp.zahl} Buchungen gefunden.</strong> Beim Einspielen werden alle jetzigen Einträge ersetzt, auch auf den anderen Geräten.</span><span class="reihe"><button data-t="impnein">Abbrechen</button><button class="voll" data-t="impja">Jetzt ersetzen</button></span></div>`;
   }
-  const GRUPPEN = ['pakete', 'aenderungen', 'regeln', 'budgets', 'manuell', 'einstellungen'];
+  const GRUPPEN = ['pakete', 'aenderungen', 'regeln', 'budgets', 'manuell', 'einstellungen', 'planung'];
   const gueltig = l => { if (!Array.isArray(l) || !l.length || !l.every(x => x && typeof x.p === 'string' && /^[a-z]+\/[\w.~:@+-]+$/.test(x.p) && GRUPPEN.includes(x.p.split('/')[0]) && x.d && typeof x.d === 'object')) throw 0; return l; };
   const zaehle = l => l.reduce((a, x) => a + (x.p.startsWith('pakete/') ? (x.d.rows || []).length : x.p.startsWith('manuell/') ? 1 : 0), 0);
   function sichere(name, daten) { const u = URL.createObjectURL(daten instanceof Blob ? daten : new Blob([daten], { type: name.endsWith('.csv') ? 'text/csv' : 'application/json' })), a = document.createElement('a'); a.href = u; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); }

@@ -63,6 +63,15 @@ dialog{border:0;border-radius:10px;padding:20px;width:min(560px,calc(100vw - 24p
 .teil{display:grid;grid-template-columns:minmax(0,1fr) 110px 44px;gap:8px;margin-bottom:8px}.teil button{padding:0;font-size:20px}
 #meldung{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#16324a;color:#fff;padding:12px 18px;border-radius:8px;max-width:calc(100vw - 32px);box-shadow:0 6px 24px #0005;z-index:9}#meldung:empty{display:none}
 .lage{margin:14px 0;border-top:1px solid var(--linie)}.lage>div{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:9px 4px;border-bottom:1px solid var(--linie)}.lage small{display:block;color:var(--leise);font-size:14.5px}.lage>div>span{flex:1;min-width:0}.lage .zahl{font-size:20px;white-space:nowrap;flex:none}.lage button.text{padding:4px 0;font-size:inherit;color:inherit}
+:root{--fein:light-dark(#2f6f9f,#5b9bd0);--faus:light-dark(#b8652a,#cf7f45)}
+.dia{margin:2px 0 6px}.dia svg{display:block}.gl{stroke:var(--linie);stroke-width:1}.gl.null{stroke:var(--leise)}.ax{font:13px Carlito,Calibri,sans-serif;fill:var(--leise)}.ax.fett{fill:var(--ink);font-weight:700}.hof{paint-order:stroke;stroke:var(--bg);stroke-width:4px;fill:var(--ink)}.ref{stroke:var(--leise);stroke-width:1.5;stroke-dasharray:6 4}
+.sb.ein{fill:var(--fein)}.sb.aus{fill:var(--faus)}.sp.ein{fill:url(#mu-ein)}.sp.aus{fill:url(#mu-aus)}.mg{fill-opacity:.2}.mg.ein,.ms.ein{fill:var(--fein)}.mg.aus,.ms.aus{fill:var(--faus)}.ms{fill-opacity:.6}
+.wahl{fill:var(--feld)}.treff{fill:transparent;cursor:pointer;outline:none}.treff:focus-visible{stroke:var(--navy);stroke-width:2}
+.legende{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:15px;color:var(--leise);margin:12px 0 0}.legende i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}.legende i.ein,.rl i.ein{background:var(--fein)}.legende i.aus,.rl i.aus{background:var(--faus)}.legende i.pr{background:repeating-linear-gradient(135deg,var(--leise) 0 2px,transparent 2px 4.5px);opacity:.8}
+.wahlzeile{display:flex;flex-wrap:wrap;gap:2px 18px;background:var(--feld);padding:10px 14px;margin:4px 0 8px;border-radius:6px}.wahlzeile strong{flex-basis:100%;color:var(--navy)}
+.rang>*{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;width:100%;text-align:left;border:0;border-radius:0;border-bottom:1px solid var(--linie);padding:8px 4px;color:var(--ink);background:none}.rb{font-variant-numeric:tabular-nums;font-weight:700;white-space:nowrap}.rb small{display:inline-block;width:44px;text-align:right;font-weight:400;color:var(--leise);font-size:14px}.rl{grid-column:1/-1;height:8px}.rl i{display:block;height:8px;border-radius:0 4px 4px 0;min-width:1px}
+details{margin:16px 0}summary{cursor:pointer;color:var(--navy);padding:8px 0;text-decoration:underline;text-underline-offset:3px}
+#tipp{position:fixed;z-index:20;background:var(--band);color:#fff;padding:7px 11px;border-radius:6px;font-size:15px;max-width:300px;pointer-events:none}
 .zu nav,.zu .jahre,.zu #stand{display:none}.zu header{padding-bottom:18px}
 .tor{max-width:470px;margin:16px auto}.tor form{display:grid;gap:14px;margin:16px 0}.tor label{margin:0}.tor .hinweis{display:block}.kw{font-family:Consolas,'Roboto Mono',monospace}
 #stand{font-size:14.5px;color:#d5e2ec}#stand:not(:empty)::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:#efbd62;margin-right:6px}#stand.ok::before{background:#6fcf9f}#stand.schlecht::before{background:#ff8d82}
@@ -74,8 +83,9 @@ pre{background:var(--feld);padding:12px 14px;border-radius:6px;white-space:pre-w
 <body>
 <header>
   <div class="oben"><h1>Haushaltsbuch</h1><span id="stand" role="status" style="margin-right:auto"></span><div class="jahre" id="jahre" role="group" aria-label="Jahr"></div></div>
-  <nav aria-label="Ansichten"><a href="#monat">Monat</a><a href="#jahr">Jahr</a><a href="#buchungen">Buchungen</a><a href="#eintragen">Eintragen</a><a href="#sicherheit">Sicherheit</a></nav>
+  <nav aria-label="Ansichten"><a href="#monat">Monat</a><a href="#jahr">Jahr</a><a href="#auswertung">Auswertungen</a><a href="#buchungen">Buchungen</a><a href="#eintragen">Eintragen</a><a href="#sicherheit">Sicherheit</a></nav>
 </header>
+<div id="tipp" hidden></div>
 <main id="main"><p class="leise">Einen Moment …</p></main>
 <dialog id="dlg" aria-label="Buchung bearbeiten"></dialog>
 <div id="meldung" role="status"></div>
